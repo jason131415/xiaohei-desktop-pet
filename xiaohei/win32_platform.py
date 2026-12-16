@@ -452,10 +452,16 @@ def query_perched_window(hwnd: int) -> Tuple[str, int, int]:
 
 
 class SessionMonitor:
-    """采样目标进程 CPU / IO 活跃度。"""
+    """采样目标进程 CPU / IO 活跃度（支持逗号分隔多进程名前缀，大小写不敏感）。"""
 
     def __init__(self, exe_name: str = MONITOR_EXE_NAME, cpu_threshold: float = 3.0) -> None:
-        self.exe = exe_name.encode("ascii", "ignore")
+        raw_names = [
+            p.strip().lower().encode("ascii", "ignore")
+            for p in exe_name.replace(";", ",").split(",")
+            if p.strip()
+        ]
+        self.exe_prefixes: tuple[bytes, ...] = tuple(raw_names) if raw_names else (b"workbuddy",)
+        self.exe = self.exe_prefixes[0]
         self.cpu_threshold = cpu_threshold
         self._baseline: dict = {}
         self.last_active = False
@@ -484,6 +490,10 @@ class SessionMonitor:
         self._k.CloseHandle.argtypes = [wintypes.HANDLE]
         self._k.CloseHandle.restype = wintypes.BOOL
 
+    def _matches_exe(self, raw_name: bytes) -> bool:
+        low = raw_name.lower()
+        return any(low.startswith(prefix) for prefix in self.exe_prefixes)
+
     def _enum_pids(self) -> list[int]:
         if not IS_WINDOWS or self._k is None:
             return []
@@ -497,7 +507,7 @@ class SessionMonitor:
             while True:
                 raw = pe.szExeFile
                 name = raw if isinstance(raw, bytes) else raw.value
-                if name.startswith(self.exe):
+                if self._matches_exe(name):
                     pids.append(pe.th32ProcessID)
                 if not self._k.Process32Next(h, ctypes.byref(pe)):
                     break

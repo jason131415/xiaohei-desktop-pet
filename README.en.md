@@ -9,7 +9,7 @@
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](start.bat)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](requirements.txt)
 [![Dependency: Pillow](https://img.shields.io/badge/Runtime%20Deps-Pillow%20Only-10B981)](requirements.txt)
-[![Tests: 23 Passing](https://img.shields.io/badge/Unit%20Tests-23%20Passing-22C55E)](tests/test_core.py)
+[![Tests: 24 Passing](https://img.shields.io/badge/Unit%20Tests-24%20Passing-22C55E)](tests/test_core.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [Why Xiaohei](#why-xiaohei-desktop-pet) · [Highlights](#key-highlights) · [Showcase](#visual-showcase) · [Quick Start](#1-minute-quick-start) · [Interactions](#interactions--progression) · [AI Agent Bridge](#external-ai-agent-status-bridge) · [Architecture](#architecture--project-structure)
@@ -140,12 +140,18 @@ python pet_ctl.py reset
 python pet_ctl.py prefs dnd true
 ```
 
+### Built-In Antigravity Hook & Multi-App Support
+
+- **Antigravity (Automatic Lifecycle Hooks)**: Merge [`hooks/antigravity_hooks.example.json`](hooks/antigravity_hooks.example.json) into `~/.gemini/config/hooks.json` pointing to [`hooks/antigravity_pet_hook.py`](hooks/antigravity_pet_hook.py). Every turn start (`PreInvocation`), tool call (`PreToolUse`), question prompt, and completion/error (`Stop`) automatically updates Xiaohei's bubble, step label, and chime.
+- **WorkBuddy / Claude Code / Codex**: Call `pet_ctl.py set ...` from skills or hooks for fine-grained step & progress reporting.
+- **Closed Desktop Clients (e.g., Doubao)**: `SessionMonitor` watches comma-separated process prefixes (`WorkBuddy,Antigravity,Doubao` by default) to auto-wake Xiaohei when you're active.
+
 ### Optional Environment Variables
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `XIAOHEI_PET_DIR` | `%USERPROFILE%\.workbuddy\pet` | Runtime state directory (`status.json`, `prefs.json`, `position.json`, `stats.json`, `pet.log`) |
-| `XIAOHEI_MONITOR_EXE` | `WorkBuddy.exe` | Target process name for optional companion activity detection |
+| `XIAOHEI_MONITOR_EXE` | `WorkBuddy,Antigravity,Doubao` | Comma-separated process name prefixes (case-insensitive) for multi-app activity detection |
 
 ---
 
@@ -174,8 +180,9 @@ xiaohei-desktop-pet/
 │   ├── audio.py                # Priority & cooldown-throttled audio manager
 │   ├── logging_util.py         # File logging and uncaught exception hook
 │   └── config.py               # Global constants, circadian weights & dialogue lines
+├── hooks/                      # Antigravity lifecycle hook script & hooks.json template
 ├── tests/
-│   └── test_core.py            # 23 regression tests (rig, color uniformity, toys, v6–v17)
+│   └── test_core.py            # 24 regression tests (rig, color uniformity, bridge, v6–v17)
 ├── assets/                     # Icon, frames, 2D rig layers & 12 wav sound effects
 └── docs/images/                # README showcase images
 ```
@@ -198,8 +205,8 @@ Install `numpy` in your dev venv if you want to run the full color-uniformity re
 - [x] Full-desktop physics toys (wand, yarn ball, laser, 5-state mouse) & 3 snacks
 - [x] Zoned petting, 5 unlockable wearables, disco dancing, desktop fishing & circadian autoplay AI
 - [x] Native control panel, Win32 system tray, Pomodoro focus timer & `pet_ctl.py` agent bridge
+- [x] Plug-and-play Antigravity lifecycle hook (`hooks/antigravity_pet_hook.py`)
 - [ ] Additional cat coat themes (calico, orange tabby, ragdoll)
-- [ ] Plug-and-play hook examples for Claude Code / Codex / OpenClaw
 - [ ] Automated GitHub Releases builds
 
 ---

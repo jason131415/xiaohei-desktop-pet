@@ -9,7 +9,7 @@
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%2F11-0078D6?logo=windows&logoColor=white)](start.bat)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](requirements.txt)
 [![Dependency: Pillow](https://img.shields.io/badge/Runtime%20Deps-Pillow%20Only-10B981)](requirements.txt)
-[![Tests: 23 Passing](https://img.shields.io/badge/Unit%20Tests-23%20Passing-22C55E)](tests/test_core.py)
+[![Tests: 24 Passing](https://img.shields.io/badge/Unit%20Tests-24%20Passing-22C55E)](tests/test_core.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [为什么做小黑](#为什么做小黑桌面宠物) · [核心亮点](#核心亮点) · [实景图鉴](#实景与图鉴展示) · [1 分钟上手](#1-分钟快速上手) · [玩法速查](#互动玩法与成长体系) · [AI Agent 桥接](#外部-ai-agent-状态桥接) · [系统架构](#系统架构与目录结构)
@@ -170,12 +170,18 @@ python pet_ctl.py prefs compact true     # 底带紧凑模式
 
 > 支持的 `state` 取值：`idle` · `thinking` · `running` · `waiting` · `done` · `failed` · `sleeping`。
 
+### 常用 AI 工具联动方案
+
+- **Antigravity（原生生命周期 Hooks，全自动）**：仓库已内置零依赖 Hook 脚本 [`hooks/antigravity_pet_hook.py`](hooks/antigravity_pet_hook.py) 与配置模板 [`hooks/antigravity_hooks.example.json`](hooks/antigravity_hooks.example.json)。将其中的 `"xiaohei-pet"` 合并到 `~/.gemini/config/hooks.json` 后，Antigravity 每次思考（`PreInvocation`）、调用工具（`PreToolUse`）、提问等待（`ask_question`）和完成/报错（`Stop`）都会自动驱动小黑冒气泡、显步骤与响完成音效。
+- **WorkBuddy / Claude Code / Codex（CLI / Skill 主动上报）**：在 Skill 或 Hook 中调用 `pet_ctl.py set ...`，即可精确播报子步骤与 `cur/total` 进度条。
+- **豆包桌面端及其他无 Hook 客户端（多进程活跃兜底）**：`SessionMonitor` 默认同时监测 `WorkBuddy`、`Antigravity`、`Doubao` 进程活跃度（可通过 `XIAOHEI_MONITOR_EXE` 逗号分隔自定义），当你在使用这些应用时，打盹的小黑会自动醒来陪伴；也可右键「去窗口上栖息」让小黑蹲在窗口顶边。
+
 ### 可选环境变量
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
 | `XIAOHEI_PET_DIR` | `%USERPROFILE%\.workbuddy\pet` | 运行时持久化目录（存放 `status.json`、`prefs.json`、`position.json`、`stats.json`、`pet.log`） |
-| `XIAOHEI_MONITOR_EXE` | `WorkBuddy.exe` | 活跃进程探测目标名，用于配合外部桌面客户端判断活跃状态 |
+| `XIAOHEI_MONITOR_EXE` | `WorkBuddy,Antigravity,Doubao` | 逗号分隔的活跃探测目标进程名前缀（大小写不敏感），用于多客户端自动唤醒与过时状态回落 |
 
 ---
 
@@ -222,8 +228,11 @@ xiaohei-desktop-pet/
 │   ├── audio.py                # 节流音效播放管理器
 │   ├── logging_util.py         # 日志记录与未捕获异常钩子
 │   └── config.py               # 全局参数、生物钟、台词库与默认偏好
+├── hooks/
+│   ├── antigravity_pet_hook.py # Antigravity 生命周期 Hook（PreInvocation/PreToolUse/Stop）
+│   └── antigravity_hooks.example.json  # Antigravity hooks.json 配置模板
 ├── tests/
-│   └── test_core.py            # 23 项核心逻辑、毛色一致性与 v6–v17 全链路回归测试
+│   └── test_core.py            # 24 项核心逻辑、毛色一致性、状态桥与 v6–v17 回归测试
 ├── assets/
 │   ├── xiaohei.ico             # 多尺寸 Windows 应用与托盘图标
 │   ├── frames/                 # 猫精灵基础帧 + 老鼠多帧 + 玩具/零食素材
@@ -237,7 +246,7 @@ xiaohei-desktop-pet/
 
 ## 本地开发与验证
 
-运行全部 23 项单元测试（测试脚本中毛色均值回归校验用到 `numpy`，开发测试环境可补装 `pip install numpy`）：
+运行全部 24 项单元测试（测试脚本中毛色均值回归校验用到 `numpy`，开发测试环境可补装 `pip install numpy`）：
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -265,8 +274,8 @@ python soundsynth.py
 - [x] 全桌面物理玩具（逗猫棒、毛线球、激光笔、5 态活体老鼠）与 3 款零食
 - [x] 分部位撸猫、好感度 5 款头饰换装、搞笑跳舞、桌面垂钓与 3 时段自主生活 AI
 - [x] 独立控制面板、原生 Win32 系统托盘、番茄钟与 `pet_ctl.py` 外部 Agent 桥接
+- [x] 提供 Antigravity 原生生命周期 Hook 脚本与配置模板（`hooks/`）
 - [ ] 支持多皮肤 / 自定义猫咪花色主题（三花、橘猫、布偶等）
-- [ ] 提供与 Claude Code / Codex / OpenClaw 的即插即用 Hook 示例脚本
 - [ ] GitHub Releases 自动化构建与签名分发（免本地打包）
 
 ---

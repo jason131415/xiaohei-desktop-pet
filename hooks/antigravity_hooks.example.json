@@ -1,0 +1,30 @@
+{
+  "xiaohei-pet": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python \"<PATH_TO_REPO>/hooks/antigravity_pet_hook.py\"",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"<PATH_TO_REPO>/hooks/antigravity_pet_hook.py\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python \"<PATH_TO_REPO>/hooks/antigravity_pet_hook.py\"",
+        "timeout": 5
+      }
+    ]
+  }
+}

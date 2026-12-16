@@ -1125,6 +1125,135 @@ class TestP0FixesAndMischief(unittest.TestCase):
         self.assertIn("self._auto_peek_until = time.time() + random.uniform(7.0, 10.0)", app_src)
         self.assertIn("if self.root.winfo_y() < self.floor_y - 12:", app_src)
 
+    def test_agent_status_bridge_msg_bubble_multimonitor_and_hook(self) -> None:
+        """外部 Agent 状态桥回归：msg 同步弹气泡、多进程监控匹配、Antigravity Hook 协议校验。"""
+        import json as _json
+        import subprocess
+        import sys as _sys
+
+        from xiaohei.app import PetApp
+        from xiaohei.win32_platform import SessionMonitor
+
+        # 1. 验证 _poll_status() 会把外部上报的 msg 弹成头顶气泡，且重复轮询不重复触发
+        class _DummyRoot:
+            def __init__(self) -> None:
+                self.titles: list[str] = []
+                self.after_calls: list[int] = []
+
+            def title(self, t: str) -> None:
+                self.titles.append(t)
+
+            def after(self, ms: int, _cb) -> None:
+                self.after_calls.append(ms)
+
+        class _DummySound:
+            def __init__(self) -> None:
+                self.done_count = 0
+
+            def play_done_chime(self) -> None:
+                self.done_count += 1
+
+        app = object.__new__(PetApp)
+        app._boot = False
+        app.state = "idle"
+        app.last_state = "idle"
+        app.msg = ""
+        app.step = ""
+        app.progress = None
+        app.prefs = dict(self.config.DEFAULT_PREFS)
+        app.root = _DummyRoot()
+        app.sound = _DummySound()
+        app.last_interact = 0.0
+        app.last_agent_write = 0.0
+        app.auto_mode = True
+        said: list[tuple[str, float]] = []
+        app.say = lambda text, duration=2.8: said.append((text, duration))
+
+        self.storage.write_status(
+            "running",
+            "正在生成方案",
+            step="绘制架构图",
+            progress={"current": 2, "total": 4, "percent": 50},
+        )
+        app._poll_status()
+        self.assertEqual(app.state, "running")
+        self.assertEqual(app.step, "绘制架构图")
+        self.assertEqual(len(said), 1)
+        self.assertEqual(said[0][0], "正在生成方案")
+
+        # 再次轮询无变化时不得重复弹气泡
+        app._poll_status()
+        self.assertEqual(len(said), 1)
+
+        # 切换为 done 时弹新气泡并响完成提示音
+        self.storage.write_status("done", "任务完成啦！", progress={"current": 4, "total": 4, "percent": 100})
+        app._poll_status()
+        self.assertEqual(app.sound.done_count, 1)
+        self.assertEqual(len(said), 2)
+        self.assertEqual(said[1][0], "任务完成啦！")
+
+        # 内部回落占位文案 idle/"待命" 不应弹气泡
+        self.storage.write_status("idle", "待命")
+        app._poll_status()
+        self.assertEqual(len(said), 2)
+
+        # 2. 验证 SessionMonitor 多进程前缀大小写不敏感匹配
+        mon = SessionMonitor("WorkBuddy,Antigravity,Doubao")
+        self.assertTrue(mon._matches_exe(b"WorkBuddy-app.exe"))
+        self.assertTrue(mon._matches_exe(b"WorkBuddy.exe"))
+        self.assertTrue(mon._matches_exe(b"Antigravity.exe"))
+        self.assertTrue(mon._matches_exe(b"doubao.exe"))
+        self.assertFalse(mon._matches_exe(b"notepad.exe"))
+
+        # 3. 验证 Antigravity Hook 脚本对 PreInvocation / PreToolUse / Stop 的输入输出协议
+        hook_script = os.path.join(self.config.BASE_DIR, "hooks", "antigravity_pet_hook.py")
+        self.assertTrue(os.path.isfile(hook_script))
+        env = dict(os.environ)
+        env["XIAOHEI_PET_DIR"] = self.config.USER_PET_DIR
+
+        p1 = subprocess.run(
+            [_sys.executable, hook_script],
+            input=_json.dumps({"hookEventName": "PreInvocation", "invocationNum": 0, "lastUserInput": "修一下小黑气泡bug"}),
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        self.assertEqual(_json.loads(p1.stdout), {})
+        st, msg, step, _ = self.storage.read_status()
+        self.assertEqual(st, "thinking")
+        self.assertIn("Antigravity", msg)
+        self.assertIn("修一下小黑气泡bug", step)
+
+        p2 = subprocess.run(
+            [_sys.executable, hook_script],
+            input=_json.dumps({
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "run_command", "args": {"toolSummary": "Run unit tests"}},
+            }),
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        self.assertEqual(_json.loads(p2.stdout), {"decision": "allow"})
+        st, msg, step, _ = self.storage.read_status()
+        self.assertEqual(st, "running")
+        self.assertEqual(step, "Run unit tests")
+
+        p3 = subprocess.run(
+            [_sys.executable, hook_script],
+            input=_json.dumps({"hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"}),
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+        )
+        self.assertEqual(_json.loads(p3.stdout), {"decision": ""})
+        st, msg, _step, _ = self.storage.read_status()
+        self.assertEqual(st, "done")
+        self.assertIn("搞定", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

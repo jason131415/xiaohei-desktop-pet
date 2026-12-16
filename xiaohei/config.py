@@ -37,7 +37,7 @@ PREFS_JSON = os.path.join(USER_PET_DIR, "prefs.json")
 STATS_JSON = os.path.join(USER_PET_DIR, "stats.json")
 LOG_PATH = os.path.join(USER_PET_DIR, "pet.log")
 
-MONITOR_EXE_NAME = os.environ.get("XIAOHEI_MONITOR_EXE", "WorkBuddy.exe")
+MONITOR_EXE_NAME = os.environ.get("XIAOHEI_MONITOR_EXE", "WorkBuddy,Antigravity,Doubao")
 SINGLE_INSTANCE_MUTEX = "Global\\XiaoheiDesktopPetSingleInstance"
 
 # ---------- 默认偏好 ----------

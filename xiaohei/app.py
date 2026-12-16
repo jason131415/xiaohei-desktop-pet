@@ -1005,12 +1005,18 @@ class PetApp:
 
         if st != self.state or msg != self.msg or step != self.step or prog != self.progress:
             prev_state = self.state
+            prev_msg = self.msg
             self.state, self.msg, self.step, self.progress = st, msg, step, prog
             self.root.title(f"小黑 · {self.state}")
             if st == "done" and prev_state != "done":
                 self.sound.play_done_chime()
             if prev_state == "sleeping" and st != "sleeping":
                 self.last_interact = time.time()
+            # 外部状态桥传入 msg 时同步弹出头顶气泡（忽略内部回落占位文案与重复消息）
+            clean_msg = msg.strip() if isinstance(msg, str) else ""
+            if clean_msg and (clean_msg != prev_msg or st != prev_state):
+                if not (st == "idle" and clean_msg == "待命"):
+                    self.say(clean_msg, duration=4.5)
             self.last_state = st
             self.last_agent_write = time.time()
             self.auto_mode = (st == "idle")
@@ -1031,10 +1037,10 @@ class PetApp:
             busy = self.monitor.sample()
             if busy:
                 if self.state == "sleeping":
-                    write_status("idle", "待命")
+                    write_status("idle", "")
             else:
                 if self.state in ("thinking", "running", "waiting"):
-                    write_status("idle", "待命")
+                    write_status("idle", "")
         self.root.after(2000, self._auto_tick)
 
     # ---- 性格与台词 ----
