@@ -8,8 +8,8 @@
 
 state 取值：idle / thinking / running / waiting / done / failed / sleeping
 
-进度会被写进 status.json 的 progress 字段，由 pet.py 在气泡下方画一条进度条 + 文字。
-prefs 控制宠物底带渲染：show_step_text / show_progress_bar / show_count / compact。
+进度会被写进 status.json 的 progress 字段，由小黑在气泡下方画一条进度条 + 文字。
+prefs 控制宠物底带与互动开关：show_strip / show_step_text / show_progress_bar / show_count / compact / sound / dnd。
 """
 from __future__ import annotations
 
@@ -18,17 +18,22 @@ import os
 import sys
 import time
 
-STATUS_JSON = os.path.join(os.path.expanduser("~"), ".workbuddy", "pet", "status.json")
-PREFS_JSON = os.path.join(os.path.expanduser("~"), ".workbuddy", "pet", "prefs.json")
+USER_PET_DIR = os.environ.get(
+    "XIAOHEI_PET_DIR",
+    os.path.join(os.path.expanduser("~"), ".workbuddy", "pet"),
+)
+STATUS_JSON = os.path.join(USER_PET_DIR, "status.json")
+PREFS_JSON = os.path.join(USER_PET_DIR, "prefs.json")
 STATES = ("idle", "thinking", "running", "waiting", "done", "failed", "sleeping")
 
 DEFAULT_PREFS = {
-    "show_strip": True,            # 总开关：false 时整个底带都不画（最省事）
+    "show_strip": True,            # 总开关：false 时整个底带都不画
     "show_step_text": True,        # 步骤文字
     "show_progress_bar": True,     # 4px 进度条
     "show_count": True,            # 右下角 i/n 计数
     "compact": False,              # 紧凑模式：自动关掉步骤文字
     "sound": True,                 # 音效总开关
+    "dnd": False,                  # 勿扰模式：暂停自言自语和光标扑击
 }
 
 PREFS_KEYS = tuple(DEFAULT_PREFS.keys())
@@ -51,10 +56,7 @@ def _ensure() -> None:
 
 
 def _parse_progress(spec: str) -> dict | None:
-    """解析 "2/7" 或 "2/7/29"（cur/total[/percent]）。
-
-    规则：cur/total 都必须为正整数，否则视为无效；percent 可省略，自动算。
-    """
+    """解析 "2/7" 或 "2/7/29"（cur/total[/percent]）。"""
     if not spec:
         return None
     parts = spec.split("/")
@@ -109,7 +111,8 @@ def cmd_set(state: str, msg: str, step: str = "", progress: str = "") -> None:
 
 def cmd_get() -> None:
     if os.path.exists(STATUS_JSON):
-        print(open(STATUS_JSON, encoding="utf-8").read(), end="")
+        with open(STATUS_JSON, encoding="utf-8") as f:
+            print(f.read(), end="")
     else:
         print("{}")
 
@@ -118,7 +121,6 @@ def cmd_reset() -> None:
     cmd_set("idle", "", "", "")
 
 
-# ---------- prefs ----------
 def _load_prefs() -> dict:
     if not os.path.exists(PREFS_JSON):
         return dict(DEFAULT_PREFS)
@@ -127,7 +129,6 @@ def _load_prefs() -> dict:
             d = json.load(f)
     except Exception:
         return dict(DEFAULT_PREFS)
-    # 缺失的 key 用默认值补
     out = dict(DEFAULT_PREFS)
     for k in PREFS_KEYS:
         if k in d and isinstance(d[k], bool):
@@ -145,7 +146,6 @@ def _save_prefs(prefs: dict) -> None:
 
 def cmd_prefs(key: str | None = None, value: str | None = None) -> None:
     if key in (None, ""):
-        # 列出所有
         prefs = _load_prefs()
         for k in PREFS_KEYS:
             print(f"  {k} = {prefs[k]}")
@@ -159,7 +159,6 @@ def cmd_prefs(key: str | None = None, value: str | None = None) -> None:
         sys.exit(2)
     prefs = _load_prefs()
     if value is None:
-        # 单项取值
         print(f"  {key} = {prefs[key]}")
         return
     prefs[key] = _parse_bool(value)
@@ -199,7 +198,6 @@ def _dispatch_set(args: list[str]) -> None:
     state = args[0]
     rest = args[1:]
 
-    msg = ""
     step = ""
     progress = ""
     msg_tokens: list[str] = []
@@ -225,7 +223,6 @@ def _dispatch_set(args: list[str]) -> None:
             msg_tokens.append(a)
             i += 1
     msg = " ".join(msg_tokens)
-
     cmd_set(state, msg, step, progress)
 
 
