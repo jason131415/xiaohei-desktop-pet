@@ -26,21 +26,12 @@ from xiaohei.agent_bridge import (
     read_events,
     upsert_source_status,
 )
-from xiaohei.config import PREFS_JSON, STATES, STATUS_JSON, USER_PET_DIR
+from xiaohei.config import DEFAULT_PREFS as _APP_DEFAULT_PREFS, PREFS_JSON, STATES, STATUS_JSON, USER_PET_DIR
+from xiaohei.storage import read_prefs as _storage_read_prefs, write_prefs as _storage_write_prefs
 
 LAST_RUN_LOG = os.path.join(USER_PET_DIR, "last_run.log")
 
-DEFAULT_PREFS = {
-    "show_strip": True,
-    "show_step_text": True,
-    "show_progress_bar": True,
-    "show_count": True,
-    "compact": False,
-    "sound": True,
-    "dnd": False,
-    "auto_hide_fullscreen": True,
-    "global_hotkeys": True,
-}
+DEFAULT_PREFS = {k: v for k, v in _APP_DEFAULT_PREFS.items() if isinstance(v, bool)}
 PREFS_KEYS = tuple(DEFAULT_PREFS.keys())
 _TRUTHY = {"true", "1", "yes", "on"}
 _FALSY = {"false", "0", "no", "off"}
@@ -254,6 +245,11 @@ def cmd_reset(source: str = "default") -> None:
     print(f"[pet] reset source={source}")
 
 
+def _format_py_command(py_exe: str, script_path: str) -> str:
+    py = f'"{py_exe}"' if (" " in py_exe and not py_exe.startswith('"')) else py_exe
+    return f'{py} "{os.path.abspath(script_path)}"'
+
+
 def install_claude_hooks(settings_path: str, hook_script: str, py_exe: str = "python") -> str:
     """安全合并 Claude Code Hook 配置到目标 settings.json（幂等，不覆盖已有 Hook）。"""
     os.makedirs(os.path.dirname(os.path.abspath(settings_path)), exist_ok=True)
@@ -266,15 +262,21 @@ def install_claude_hooks(settings_path: str, hook_script: str, py_exe: str = "py
                 data = loaded
         except Exception:
             data = {}
-    hooks = data.setdefault("hooks", {})
-    cmd_str = f'{py_exe} "{os.path.abspath(hook_script)}"'
+    hooks = data.get("hooks")
+    if not isinstance(hooks, dict):
+        hooks = {}
+        data["hooks"] = hooks
+    cmd_str = _format_py_command(py_exe, hook_script)
     for ev_name, matcher in (
         ("UserPromptSubmit", None),
         ("PreToolUse", "*"),
         ("Notification", None),
         ("Stop", None),
     ):
-        entries = hooks.setdefault(ev_name, [])
+        entries = hooks.get(ev_name)
+        if not isinstance(entries, list):
+            entries = []
+            hooks[ev_name] = entries
         already = any(
             isinstance(e, dict)
             and any(
@@ -295,27 +297,42 @@ def install_claude_hooks(settings_path: str, hook_script: str, py_exe: str = "py
     return settings_path
 
 
+def install_antigravity_hooks(hooks_path: str, hook_script: str, py_exe: str = "python") -> str:
+    """安全合并 Antigravity Hook 配置到目标 hooks.json（幂等，不覆盖已有其他分组）。"""
+    os.makedirs(os.path.dirname(os.path.abspath(hooks_path)), exist_ok=True)
+    data: dict = {}
+    if os.path.isfile(hooks_path):
+        try:
+            with open(hooks_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    cmd_str = _format_py_command(py_exe, hook_script)
+    data["xiaohei-pet"] = {
+        "PreInvocation": [{"type": "command", "command": cmd_str, "timeout": 5}],
+        "PreToolUse": [
+            {
+                "matcher": "*",
+                "hooks": [{"type": "command", "command": cmd_str, "timeout": 5}],
+            }
+        ],
+        "Stop": [{"type": "command", "command": cmd_str, "timeout": 5}],
+    }
+    tmp = hooks_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, hooks_path)
+    return hooks_path
+
+
 def _load_prefs() -> dict:
-    if not os.path.exists(PREFS_JSON):
-        return dict(DEFAULT_PREFS)
-    try:
-        with open(PREFS_JSON, "r", encoding="utf-8") as f:
-            d = json.load(f)
-    except Exception:
-        return dict(DEFAULT_PREFS)
-    out = dict(DEFAULT_PREFS)
-    for k in PREFS_KEYS:
-        if k in d and isinstance(d[k], bool):
-            out[k] = d[k]
-    return out
+    return _storage_read_prefs()
 
 
 def _save_prefs(prefs: dict) -> None:
-    _ensure()
-    tmp = PREFS_JSON + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(prefs, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, PREFS_JSON)
+    _storage_write_prefs(prefs)
 
 
 def cmd_prefs(key: str | None = None, value: str | None = None) -> None:
@@ -325,7 +342,9 @@ def cmd_prefs(key: str | None = None, value: str | None = None) -> None:
             print(f"  {k} = {prefs[k]}")
         return
     if key == "reset":
-        _save_prefs(dict(DEFAULT_PREFS))
+        prefs = _load_prefs()
+        prefs.update(DEFAULT_PREFS)
+        _save_prefs(prefs)
         print("[pet] prefs reset to defaults")
         return
     if key not in PREFS_KEYS:
@@ -433,10 +452,28 @@ def main() -> None:
             src = sys.argv[3]
         cmd_reset(source=src)
     elif cmd == "install-hooks":
+        target = "claude"
+        rest = sys.argv[2:]
+        if len(rest) >= 2 and rest[0] in ("--target", "-t"):
+            target = rest[1].strip().lower()
+        elif len(rest) == 1 and not rest[0].startswith("-"):
+            target = rest[0].strip().lower()
+        elif rest:
+            print("用法: python pet_ctl.py install-hooks [--target claude|antigravity|all]", file=sys.stderr)
+            sys.exit(2)
+        if target not in ("claude", "antigravity", "all"):
+            print(f"未知 target: {target!r}（应为 claude / antigravity / all）", file=sys.stderr)
+            sys.exit(2)
         root = os.path.dirname(os.path.abspath(__file__))
-        claude_settings = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
-        out = install_claude_hooks(claude_settings, os.path.join(root, "hooks", "claude_code_pet_hook.py"))
-        print(f"[pet] Claude Code hooks 已安装到: {out}")
+        home = os.path.expanduser("~")
+        if target in ("claude", "all"):
+            claude_settings = os.path.join(home, ".claude", "settings.json")
+            out = install_claude_hooks(claude_settings, os.path.join(root, "hooks", "claude_code_pet_hook.py"))
+            print(f"[pet] Claude Code hooks 已安装到: {out}")
+        if target in ("antigravity", "all"):
+            ag_hooks = os.path.join(home, ".gemini", "config", "hooks.json")
+            out = install_antigravity_hooks(ag_hooks, os.path.join(root, "hooks", "antigravity_pet_hook.py"))
+            print(f"[pet] Antigravity hooks 已安装到: {out}")
     elif cmd == "prefs":
         key = sys.argv[2] if len(sys.argv) > 2 else None
         value = sys.argv[3] if len(sys.argv) > 3 else None

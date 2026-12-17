@@ -95,10 +95,34 @@ def _handle_event(payload: dict) -> dict:
     return {}
 
 
+def _read_stdin_utf8() -> str:
+    """强制以 UTF-8 读取 stdin，避免中文 Windows 默认 GBK(cp936) 导致乱码。"""
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        data = buf.read()
+        if isinstance(data, (bytes, bytearray)):
+            try:
+                return data.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                return data.decode("gbk", errors="replace")
+        return str(data)
+    return sys.stdin.read()
+
+
+def _write_stdout_utf8(text: str) -> None:
+    buf = getattr(sys.stdout, "buffer", None)
+    if buf is not None:
+        buf.write(text.encode("utf-8"))
+        buf.flush()
+    else:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+
+
 def main() -> None:
     raw = ""
     try:
-        raw = sys.stdin.read()
+        raw = _read_stdin_utf8()
     except Exception:
         pass
 
@@ -118,8 +142,7 @@ def main() -> None:
     except Exception:
         resp = fallback
 
-    sys.stdout.write(json.dumps(resp, ensure_ascii=False))
-    sys.stdout.flush()
+    _write_stdout_utf8(json.dumps(resp, ensure_ascii=False))
 
 
 if __name__ == "__main__":

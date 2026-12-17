@@ -1573,6 +1573,10 @@ class TestP0FixesAndMischief(unittest.TestCase):
         with patch("xiaohei.app.shutil.which", return_value="code"), patch("xiaohei.app.subprocess.Popen") as mp:
             self.assertTrue(app._execute_say_action({"type": "code", "target": "app.py:88", "label": "app.py"}))
             mp.assert_called_once_with(["code", "-g", "app.py:88"])
+        if hasattr(os, "startfile"):
+            with patch("xiaohei.app.shutil.which", return_value=None), patch("xiaohei.app.os.startfile") as ms:
+                self.assertTrue(app._execute_say_action({"type": "code", "target": r"C:\demo\app.py:88:4", "label": "app.py"}))
+                ms.assert_called_once_with(r"C:\demo\app.py")
         with patch("xiaohei.app.subprocess.Popen") as mp:
             self.assertTrue(app._execute_say_action({"type": "rerun", "target": "pytest", "cwd": ".", "label": "重跑"}))
             mp.assert_called_once_with("pytest", shell=True, cwd=".")
@@ -1591,19 +1595,26 @@ class TestP0FixesAndMischief(unittest.TestCase):
         app.on_release(types.SimpleNamespace(x=110, y=205))
         self.assertEqual(app.active_source, "cli")
 
-        # 6. Claude Code Hook 与 MCP Server 协议校验
+        # 6. Claude Code / Antigravity Hook 与 MCP Server 协议校验
         base = self.config.BASE_DIR
         cc_hook = os.path.join(base, "hooks", "claude_code_pet_hook.py")
+        ag_hook = os.path.join(base, "hooks", "antigravity_pet_hook.py")
+        cc_example = os.path.join(base, "hooks", "claude_code_hooks.example.json")
+        with open(cc_example, "r", encoding="utf-8") as f:
+            cc_example_txt = f.read()
+        self.assertIn("<PATH_TO_REPO>", cc_example_txt)
+        self.assertNotIn("D:\\\\", cc_example_txt)
         env = dict(os.environ)
         env["XIAOHEI_PET_DIR"] = self.config.USER_PET_DIR
         subprocess.run(
             [_sys.executable, cc_hook],
             input=_json.dumps({"hook_event_name": "Notification", "message": "需要确认"}),
-            text=True, capture_output=True, env=env, check=True,
+            text=True, encoding="utf-8", capture_output=True, env=env, check=True,
         )
         self.assertEqual(bridge.read_agent_snapshot()["sources"]["claude_code"]["state"], "waiting")
 
         import pet_ctl
+        importlib.reload(pet_ctl)
         settings_file = os.path.join(self._tmp.name, "claude_settings.json")
         pet_ctl.install_claude_hooks(settings_file, cc_hook)
         pet_ctl.install_claude_hooks(settings_file, cc_hook)
@@ -1611,11 +1622,32 @@ class TestP0FixesAndMischief(unittest.TestCase):
             merged = _json.load(f)
         self.assertEqual(len(merged["hooks"]["Stop"]), 1)
 
+        ag_file = os.path.join(self._tmp.name, "ag_hooks.json")
+        pet_ctl.install_antigravity_hooks(ag_file, ag_hook)
+        with open(ag_file, "r", encoding="utf-8") as f:
+            ag_merged = _json.load(f)
+        self.assertIn("xiaohei-pet", ag_merged)
+
+        # pet_ctl prefs 修改单个布尔开关不得抹除 pet_scale / accessory 等非布尔配置
+        prefs = self.storage.read_prefs()
+        prefs["pet_scale"] = 1.25
+        prefs["accessory"] = "sunglasses"
+        self.storage.write_prefs(prefs)
+        pet_ctl.cmd_prefs("auto_hide_fullscreen", "false")
+        reloaded = self.storage.read_prefs()
+        self.assertFalse(reloaded["auto_hide_fullscreen"])
+        self.assertAlmostEqual(reloaded["pet_scale"], 1.25)
+        self.assertEqual(reloaded["accessory"], "sunglasses")
+
         import pet_mcp
         init_resp = pet_mcp.handle_rpc_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         self.assertEqual(init_resp["result"]["serverInfo"]["name"], "xiaohei-desktop-pet")
         list_resp = pet_mcp.handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertIn("pet_notify", [tool["name"] for tool in list_resp["result"]["tools"]])
+        bad_resp = pet_mcp.handle_rpc_request(
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "pet_set_status", "arguments": {"state": "running", "total": "abc"}}}
+        )
+        self.assertTrue(bad_resp["result"].get("isError"))
 
 
 if __name__ == "__main__":

@@ -94,6 +94,15 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+def _safe_int(val: Any, default: Optional[int] = None) -> Optional[int]:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
 def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "pet_set_status":
         state = str(args.get("state", "idle"))
@@ -101,10 +110,14 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         step = str(args.get("step", "") or "")
         source = str(args.get("source", "mcp") or "mcp")
         progress = None
-        if args.get("total") is not None and int(args["total"]) > 0:
-            cur = max(0, int(args.get("current", 0) or 0))
-            total = int(args["total"])
-            progress = {"current": min(cur, total), "total": total, "percent": round(min(cur, total) * 100 / total)}
+        if args.get("total") is not None:
+            total = _safe_int(args.get("total"))
+            cur = _safe_int(args.get("current"), 0)
+            if total is None or cur is None:
+                return {"isError": True, "content": [{"type": "text", "text": "Invalid integer for current/total"}]}
+            if total > 0:
+                cur = max(0, cur)
+                progress = {"current": min(cur, total), "total": total, "percent": round(min(cur, total) * 100 / total)}
         action = None
         if args.get("action_type") and args.get("action_target"):
             action = {
@@ -143,7 +156,10 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         }
 
     if name == "pet_get_events":
-        limit = max(1, min(25, int(args.get("limit", 10) or 10)))
+        parsed_limit = _safe_int(args.get("limit"), 10)
+        if parsed_limit is None:
+            return {"isError": True, "content": [{"type": "text", "text": "Invalid integer for limit"}]}
+        limit = max(1, min(25, parsed_limit))
         snap = read_agent_snapshot()
         events = read_events(limit=limit)
         return {
@@ -192,19 +208,31 @@ def handle_rpc_request(req: dict[str, Any]) -> Optional[dict[str, Any]]:
 
 
 def main() -> None:
+    if hasattr(sys.stdin, "reconfigure"):
+        try:
+            sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+    if hasattr(sys.stdout, "reconfigure"):
+        try:
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:
             continue
+        req_id = None
         try:
             req = json.loads(line)
             if not isinstance(req, dict):
                 continue
+            req_id = req.get("id")
             resp = handle_rpc_request(req)
         except Exception as exc:
             resp = {
                 "jsonrpc": "2.0",
-                "id": None,
+                "id": req_id,
                 "error": {"code": -32603, "message": str(exc)},
             }
         if resp is not None:

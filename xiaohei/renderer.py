@@ -740,9 +740,44 @@ def draw_status_strip(
     bar_w = WIN_W - 2 * pad_x
     strip_top = WIN_H - 22
 
-    if show_text and step:
-        text = step if len(step) <= 22 else step[:21] + "…"
-        d.text((pad_x, strip_top - 2), text, fill=text_color, font=font)
+    def _measure(s: str) -> float:
+        try:
+            return float(d.textlength(s, font=font))
+        except AttributeError:
+            return float(len(s) * 7)
+
+    def _fit_text(s: str, max_w: float) -> str:
+        if _measure(s) <= max_w:
+            return s
+        ell = "…"
+        ell_w = _measure(ell)
+        out = ""
+        for ch in s:
+            if _measure(out + ch) + ell_w > max_w:
+                break
+            out += ch
+        return (out + ell) if out else ell
+
+    right_txt = ""
+    if progress and show_count and progress.get("show_count", True):
+        cur = progress.get("current", 0)
+        total = progress.get("total", 1)
+        right_txt = progress.get("label") or f"{cur}/{total}"
+    if active_count > 1:
+        badge_txt = f"{active_count}任务"
+        right_txt = f"{right_txt}·{badge_txt}" if right_txt else badge_txt
+    right_w = _measure(right_txt) if right_txt else 0.0
+
+    has_step = bool(show_text and step)
+    if has_step:
+        if right_txt:
+            max_step_w = max(24.0, bar_w - right_w - 6.0)
+            text = _fit_text(step, max_step_w)
+            tx = pad_x
+        else:
+            text = _fit_text(step, float(bar_w))
+            tx = max(pad_x, int((WIN_W - _measure(text)) / 2))
+        d.text((tx, strip_top - 2), text, fill=text_color, font=font)
 
     if progress and show_bar:
         total = max(1, int(progress.get("total", 1)))
@@ -762,21 +797,10 @@ def draw_status_strip(
                 fill=(80, 80, 80, 255),
             )
 
-    right_txt = ""
-    if progress and show_count and progress.get("show_count", True):
-        cur = progress.get("current", 0)
-        total = progress.get("total", 1)
-        right_txt = progress.get("label") or f"{cur}/{total}"
-    if active_count > 1:
-        badge_txt = f"{active_count}任务"
-        right_txt = f"{right_txt}·{badge_txt}" if right_txt else badge_txt
     if right_txt:
-        try:
-            tw = d.textlength(right_txt, font=font)
-        except AttributeError:
-            tw = len(right_txt) * 7
         col = (59, 130, 246, 255) if active_count > 1 else text_color
-        d.text((WIN_W - pad_x - tw, strip_top - 2), right_txt, fill=col, font=font)
+        rx = (WIN_W - pad_x - right_w) if has_step else max(pad_x, int((WIN_W - right_w) / 2))
+        d.text((rx, strip_top - 2), right_txt, fill=col, font=font)
 
 
 def draw_say_bubble(

@@ -4,6 +4,7 @@ from __future__ import annotations
 import math
 import os
 import random
+import re
 import sys
 import shutil
 import subprocess
@@ -576,7 +577,7 @@ class PetApp:
                     subprocess.Popen([editor, "-g", target])
                     ok = True
                 elif hasattr(os, "startfile"):
-                    path_only = target.split(":")[0] if ":" in target and not os.path.exists(target) else target
+                    path_only = re.sub(r":\d+(?::\d+)?$", "", target) if not os.path.exists(target) else target
                     os.startfile(path_only)  # type: ignore[attr-defined]
                     ok = True
                 short = label or os.path.basename(target) or target
@@ -1244,7 +1245,10 @@ class PetApp:
 
     # ---- 状态轮询与会话探测 ----
     def _poll_status(self) -> None:
-        snap = read_agent_snapshot(pinned_source=getattr(self, "_pinned_source", None))
+        pinned = getattr(self, "_pinned_source", None)
+        snap = read_agent_snapshot(pinned_source=pinned)
+        if pinned and snap["source"] != pinned:
+            self._pinned_source = None
         st, msg, step, prog = snap["state"], snap["msg"], snap["step"], snap["progress"]
         act = snap["action"]
         self.active_source = snap["source"]
@@ -2773,8 +2777,8 @@ class PetApp:
                 self._spawn_sparkles(WIN_W // 2, WIN_H // 2 - 18, count=6)
                 self.sound.play("pounce")
                 self.stats["wand_catches"] = int(self.stats.get("wand_catches", 0)) + 1
-                self._add_affection(1, save=True)
                 self.say(random.choice(QUIPS["wand_catch"]))
+                self._add_affection(1, save=True)
                 self.last_interact = now
             return
 
@@ -2891,9 +2895,9 @@ class PetApp:
             self._spawn_heart(WIN_W // 2 + random.randint(-28, 28), WIN_H // 2 - 20)
         self.sound.play("pat_happy")
         self.stats["mice_caught"] = int(self.stats.get("mice_caught", 0)) + 1
-        self._add_affection(2, save=True)
         total_caught = self.stats["mice_caught"]
         self.say(random.choice([f"抓到了！第{total_caught}只！", "我的猎物！", "喵哈哈！"]))
+        self._add_affection(2, save=True)
 
     def _update_mouse_hunt(self) -> None:
         """桌面老鼠追逐与扑击（支持自动续放 + 纸箱埋伏突袭）。"""
@@ -3139,10 +3143,12 @@ class PetApp:
 
         n = self.stats["total_pats"]
         if self.pat_combo in (5, 10, 20):
-            self.say(f"解压连击 x{self.pat_combo}！Q弹！")
+            if not ach_unlocked:
+                self.say(f"解压连击 x{self.pat_combo}！Q弹！")
             return
         if n and n % 25 == 0:
-            self.say(f"都被摸 {n} 次了")
+            if not ach_unlocked:
+                self.say(f"都被摸 {n} 次了")
             return
         if zone == "tail":
             self._set_mood("annoyed")
@@ -3157,7 +3163,8 @@ class PetApp:
                 nudge_cursor(random.choice((-1, 1)) * random.randint(28, 52), random.randint(-22, 22))
             return
         if zone == "head" and self.mood == "happy":
-            self.say(random.choice(QUIPS["pat_head"]))
+            if not ach_unlocked:
+                self.say(random.choice(QUIPS["pat_head"]))
             return
         if not ach_unlocked:
             self.say(self._pick_quip("pat"))

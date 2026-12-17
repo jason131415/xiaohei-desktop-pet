@@ -917,6 +917,18 @@ def focus_window_by_title(title_substr: str) -> bool:
         return False
     try:
         u = ctypes.windll.user32
+        u.IsWindowVisible.argtypes = [wintypes.HWND]
+        u.IsWindowVisible.restype = wintypes.BOOL
+        u.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        u.GetWindowTextLengthW.restype = ctypes.c_int
+        u.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u.GetWindowTextW.restype = ctypes.c_int
+        u.IsIconic.argtypes = [wintypes.HWND]
+        u.IsIconic.restype = wintypes.BOOL
+        u.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+        u.ShowWindow.restype = wintypes.BOOL
+        u.SetForegroundWindow.argtypes = [wintypes.HWND]
+        u.SetForegroundWindow.restype = wintypes.BOOL
         found: list[int] = []
         cb_type = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
 
@@ -939,7 +951,7 @@ def focus_window_by_title(title_substr: str) -> bool:
         u.EnumWindows(cb_type(_cb), 0)
         if not found:
             return False
-        target_hwnd = found[0]
+        target_hwnd = wintypes.HWND(found[0])
         if u.IsIconic(target_hwnd):
             u.ShowWindow(target_hwnd, 9)  # SW_RESTORE
         u.SetForegroundWindow(target_hwnd)
@@ -1027,6 +1039,9 @@ class GlobalHotkeyManager:
         self._running = False
         if IS_WINDOWS and self._thread_id:
             try:
-                ctypes.windll.user32.PostThreadMessageW(self._thread_id, self.WM_QUIT, 0, 0)
+                u = ctypes.windll.user32
+                u.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                u.PostThreadMessageW.restype = wintypes.BOOL
+                u.PostThreadMessageW(self._thread_id, self.WM_QUIT, 0, 0)
             except Exception:
                 pass
