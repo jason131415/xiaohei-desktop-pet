@@ -9,6 +9,7 @@ from typing import Optional
 
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
+from .agent_bridge import source_badge
 from .config import (
     CAT_SIZE,
     CJK_FONT_CANDIDATES,
@@ -570,6 +571,8 @@ def composite_frame(
     fishing_phase: Optional[str] = None,
     fishing_catch: Optional[str] = None,
     say_clickable: bool = False,
+    say_source: str = "",
+    active_agent_count: int = 0,
 ) -> Image.Image:
     """合成一帧逻辑尺寸 RGBA 画布（保留真 alpha 供分层窗口使用）。"""
     canvas = Image.new("RGBA", (WIN_W, WIN_H), (0, 0, 0, 0))
@@ -681,9 +684,9 @@ def composite_frame(
         draw_cardboard_box(canvas, t=t)
 
     if say_text:
-        draw_say_bubble(canvas, say_text, clickable=say_clickable)
+        draw_say_bubble(canvas, say_text, clickable=say_clickable, state=state, source=say_source)
 
-    draw_status_strip(canvas, step, progress, prefs)
+    draw_status_strip(canvas, step, progress, prefs, active_count=active_agent_count)
 
     if fishbone_alpha > 0.01:
         draw_fishbone(canvas, fishbone_alpha)
@@ -712,12 +715,13 @@ def draw_status_strip(
     step: str,
     progress: Optional[dict],
     prefs: Optional[dict],
+    active_count: int = 0,
 ) -> None:
     if prefs is None:
         prefs = DEFAULT_PREFS
     if not prefs.get("show_strip", True):
         return
-    if not step and not progress:
+    if not step and not progress and active_count <= 1:
         return
 
     compact = prefs.get("compact", False)
@@ -758,18 +762,30 @@ def draw_status_strip(
                 fill=(80, 80, 80, 255),
             )
 
+    right_txt = ""
     if progress and show_count and progress.get("show_count", True):
         cur = progress.get("current", 0)
         total = progress.get("total", 1)
-        pct_txt = progress.get("label") or f"{cur}/{total}"
+        right_txt = progress.get("label") or f"{cur}/{total}"
+    if active_count > 1:
+        badge_txt = f"{active_count}任务"
+        right_txt = f"{right_txt}·{badge_txt}" if right_txt else badge_txt
+    if right_txt:
         try:
-            tw = d.textlength(pct_txt, font=font)
+            tw = d.textlength(right_txt, font=font)
         except AttributeError:
-            tw = len(pct_txt) * 7
-        d.text((WIN_W - pad_x - tw, strip_top - 2), pct_txt, fill=text_color, font=font)
+            tw = len(right_txt) * 7
+        col = (59, 130, 246, 255) if active_count > 1 else text_color
+        d.text((WIN_W - pad_x - tw, strip_top - 2), right_txt, fill=col, font=font)
 
 
-def draw_say_bubble(canvas: Image.Image, text: str, clickable: bool = False) -> None:
+def draw_say_bubble(
+    canvas: Image.Image,
+    text: str,
+    clickable: bool = False,
+    state: str = "idle",
+    source: str = "",
+) -> None:
     if not text:
         return
     d = ImageDraw.Draw(canvas)
@@ -814,7 +830,16 @@ def draw_say_bubble(canvas: Image.Image, text: str, clickable: bool = False) -> 
     x1 = min(WIN_W - 6, x0 + bw)
     y1 = y0 + bh
 
-    border_col = (59, 130, 246, 255) if clickable else (40, 40, 40, 255)
+    if state == "waiting":
+        border_col = (245, 158, 11, 255)
+    elif state == "failed":
+        border_col = (239, 68, 68, 255)
+    elif state == "done" and (clickable or source):
+        border_col = (16, 185, 129, 255)
+    elif clickable:
+        border_col = (59, 130, 246, 255)
+    else:
+        border_col = (40, 40, 40, 255)
     tail_x = x0 + max(10, bw // 3)
     d.polygon(
         [(tail_x, y1 - 2), (tail_x + 12, y1 + 11), (tail_x + 22, y1 - 2)],
@@ -834,13 +859,29 @@ def draw_say_bubble(canvas: Image.Image, text: str, clickable: bool = False) -> 
         d.text((x0 + pad, ty), ln, fill=(45, 45, 45, 255), font=font)
         ty += line_h
 
+    badge = source_badge(source) if source else ""
+    if badge:
+        bfont = get_font(pick_cjk_font_path(), 9)
+        try:
+            btw = int(d.textlength(badge, font=bfont))
+        except Exception:
+            btw = len(badge) * 6
+        px0 = max(4, x0 - 2)
+        py0 = max(2, y0 - 6)
+        px1 = px0 + btw + 8
+        py1 = py0 + 13
+        pill_fill = border_col if border_col != (40, 40, 40, 255) else (59, 130, 246, 255)
+        d.rounded_rectangle([px0, py0, px1, py1], radius=5, fill=pill_fill, outline=(255, 255, 255, 255), width=1)
+        d.text((px0 + 4, py0 + 1), badge, fill=(255, 255, 255, 255), font=bfont)
+
     if clickable:
-        # 右上角可点击跳转角标（蓝底白色 ↗ 矢量图标）
+        # 右上角可点击跳转角标（蓝底/状态色白色 ↗ 矢量图标）
         bx = min(WIN_W - 8, x1 - 1)
         by = max(8, y0 + 1)
+        badge_fill = border_col if border_col != (40, 40, 40, 255) else (59, 130, 246, 255)
         d.ellipse(
             [bx - 6, by - 6, bx + 6, by + 6],
-            fill=(59, 130, 246, 255),
+            fill=badge_fill,
             outline=(255, 255, 255, 255),
             width=1,
         )

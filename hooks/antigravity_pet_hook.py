@@ -1,21 +1,20 @@
-"""Antigravity lifecycle hook -> Xiaohei Desktop Pet status bridge.
+"""Antigravity lifecycle hook -> Xiaohei Desktop Pet multi-source status bridge.
 
 Reads Antigravity hook JSON payload from stdin, atomically updates Xiaohei's
-status.json, and writes the strict protojson-compatible response to stdout.
-Zero third-party dependencies, ultra-fast (<50ms), and strictly fail-open.
+multi-source status.json (source="antigravity") with clickable actions, and writes
+the strict protojson-compatible response to stdout. Strictly fail-open.
 """
 from __future__ import annotations
 
 import json
 import os
 import sys
-import time
 
-USER_PET_DIR = os.environ.get(
-    "XIAOHEI_PET_DIR",
-    os.path.join(os.path.expanduser("~"), ".workbuddy", "pet"),
-)
-STATUS_JSON = os.path.join(USER_PET_DIR, "status.json")
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from xiaohei.agent_bridge import upsert_source_status  # noqa: E402
 
 TOOL_LABELS = {
     "run_command": "执行终端命令",
@@ -38,21 +37,6 @@ def _short(text: str, limit: int = 16) -> str:
     return clean[: limit - 1] + "…"
 
 
-def _write_status(state: str, msg: str = "", step: str = "", progress: dict | None = None) -> None:
-    os.makedirs(os.path.dirname(STATUS_JSON), exist_ok=True)
-    payload = {
-        "state": state,
-        "msg": msg,
-        "step": step,
-        "progress": progress,
-        "updated": time.time(),
-    }
-    tmp = f"{STATUS_JSON}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False)
-    os.replace(tmp, STATUS_JSON)
-
-
 def _handle_event(payload: dict) -> dict:
     event = str(payload.get("hookEventName", ""))
 
@@ -60,7 +44,7 @@ def _handle_event(payload: dict) -> dict:
         inv = payload.get("invocationNum", 0)
         if inv == 0:
             step = _short(str(payload.get("lastUserInput", "")), 18)
-            _write_status("thinking", "Antigravity 思考中…", step=step)
+            upsert_source_status("thinking", "Antigravity 思考中…", step=step, source="antigravity")
         return {}
 
     if event == "PreToolUse":
@@ -68,25 +52,44 @@ def _handle_event(payload: dict) -> dict:
         name = str(tool.get("name", ""))
         args = tool.get("args") or {}
         if name == "ask_question":
-            _write_status("waiting", "等你拍板啦~", step="请回答问题")
+            upsert_source_status(
+                "waiting",
+                "等你拍板啦~",
+                step="点击气泡切回 Antigravity",
+                action={"type": "focus", "target": "Antigravity", "label": "切回 Antigravity"},
+                source="antigravity",
+            )
         else:
             label = TOOL_LABELS.get(name, f"调用 {name}" if name else "执行工具中")
             if name == "run_command" and isinstance(args, dict) and args.get("toolSummary"):
                 label = _short(str(args["toolSummary"]), 18)
             elif name == "update_focus" and isinstance(args, dict) and args.get("focus"):
                 label = _short(str(args["focus"]), 18)
-            _write_status("running", "Antigravity 干活中", step=label)
+            upsert_source_status("running", "Antigravity 干活中", step=label, source="antigravity")
         return {"decision": "allow"}
 
     if event == "Stop":
         reason = str(payload.get("terminationReason", ""))
         err = str(payload.get("error", "")).strip()
         if err or reason == "ERROR":
-            _write_status("failed", "Antigravity 遇到报错", step=_short(err or reason, 18))
+            detail = err or reason
+            upsert_source_status(
+                "failed",
+                "Antigravity 遇到报错",
+                step=_short(detail, 18),
+                action={"type": "copy", "target": detail, "label": "复制报错"},
+                source="antigravity",
+            )
         elif reason == "USER_CANCELED":
-            _write_status("idle", "")
+            upsert_source_status("idle", "", source="antigravity")
         else:
-            _write_status("done", "Antigravity 搞定啦！")
+            upsert_source_status(
+                "done",
+                "Antigravity 搞定啦！",
+                step="点击气泡切回查看",
+                action={"type": "focus", "target": "Antigravity", "label": "切回 Antigravity"},
+                source="antigravity",
+            )
         return {"decision": ""}
 
     return {}

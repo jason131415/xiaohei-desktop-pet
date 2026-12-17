@@ -5,6 +5,8 @@ import math
 import os
 import random
 import sys
+import shutil
+import subprocess
 import time
 import tkinter as tk
 import webbrowser
@@ -13,6 +15,7 @@ from typing import Optional
 from PIL import Image, ImageTk
 
 from .achievements import ACHIEVEMENT_REWARD_AFFECTION, check_new_achievements
+from .agent_bridge import cycle_active_source, read_agent_snapshot, source_badge
 from .audio import SoundManager
 from .behavior import BehaviorEngine, affection_level, affection_level_name
 from .config import (
@@ -143,6 +146,11 @@ class PetApp:
         self.state, self.msg, self.step, self.progress = read_status()
         self.status_action: Optional[dict] = read_status_action()
         self._say_action: Optional[dict] = None
+        self.active_source: str = "default"
+        self.active_agent_count: int = 0
+        self._pinned_source: Optional[str] = None
+        self._waiting_since: float = 0.0
+        self._waiting_reminded: bool = False
         self._boot = True
         self.prefs = read_prefs()
         self.t0 = time.time()
@@ -524,9 +532,9 @@ class PetApp:
         if panel is not None:
             panel.refresh()
 
-    def _execute_say_action(self) -> bool:
-        """执行气泡绑定的快捷动作（open / focus / copy）。"""
-        act = getattr(self, "_say_action", None)
+    def _execute_say_action(self, action_override: Optional[dict] = None) -> bool:
+        """执行气泡绑定的快捷动作（open / focus / copy / code / rerun）。"""
+        act = action_override if isinstance(action_override, dict) else getattr(self, "_say_action", None)
         if not isinstance(act, dict):
             return False
         atype = str(act.get("type", "")).strip().lower()
@@ -534,7 +542,8 @@ class PetApp:
         label = str(act.get("label", "") or "").strip()
         if not atype or not target:
             return False
-        self._say_action = None
+        if action_override is None:
+            self._say_action = None
         ok = False
         try:
             if atype == "open":
@@ -561,6 +570,22 @@ class PetApp:
                 self.root.update()
                 ok = True
                 self.say(f"已复制：{label or '内容'}", duration=2.4)
+            elif atype == "code":
+                editor = shutil.which("code") or shutil.which("cursor") or shutil.which("antigravity")
+                if editor:
+                    subprocess.Popen([editor, "-g", target])
+                    ok = True
+                elif hasattr(os, "startfile"):
+                    path_only = target.split(":")[0] if ":" in target and not os.path.exists(target) else target
+                    os.startfile(path_only)  # type: ignore[attr-defined]
+                    ok = True
+                short = label or os.path.basename(target) or target
+                self.say(f"已跳转：{short}" if ok else f"未找到编辑器：{target}", duration=2.4)
+            elif atype == "rerun":
+                cwd = str(act.get("cwd", "") or "").strip() or None
+                subprocess.Popen(target, shell=True, cwd=cwd)
+                ok = True
+                self.say(f"已重新运行：{label or target[:16]}", duration=2.4)
         except Exception as exc:
             log(f"[say_action] failed type={atype} target={target!r}: {exc!r}")
             self.say("操作执行失败", duration=2.2)
@@ -571,6 +596,47 @@ class PetApp:
             if hasattr(self, "_trigger_squish"):
                 self._trigger_squish()
         return ok
+
+    def _cycle_agent_source(self) -> Optional[str]:
+        nxt = cycle_active_source(getattr(self, "active_source", None))
+        if not nxt:
+            return None
+        self._pinned_source = nxt
+        snap = read_agent_snapshot(pinned_source=nxt)
+        self.active_source = snap["source"]
+        self.active_agent_count = snap["active_count"]
+        self.state = snap["state"]
+        self.msg = snap["msg"]
+        self.step = snap["step"]
+        self.progress = snap["progress"]
+        self.status_action = snap["action"]
+        badge = source_badge(self.active_source)
+        shown = self.msg or self.step or self.state
+        self.say(f"[{badge}] {shown}" if badge else shown, duration=5.0)
+        self._say_action = self.status_action
+        self._last_render_key = None
+        return nxt
+
+    def _check_waiting_reminder(self, now: float) -> bool:
+        if self.state != "waiting" or bool(self.prefs.get("dnd", False)):
+            self._waiting_since = 0.0
+            self._waiting_reminded = False
+            return False
+        since = float(getattr(self, "_waiting_since", 0.0) or 0.0)
+        if since <= 0.0:
+            self._waiting_since = now
+            self._waiting_reminded = False
+            return False
+        limit = max(15, int(self.prefs.get("waiting_remind_sec", 60)))
+        if not getattr(self, "_waiting_reminded", False) and (now - since) >= limit:
+            self._waiting_reminded = True
+            act = getattr(self, "status_action", None)
+            self.say("还在等你拍板哦~ 点击气泡切回窗口", duration=6.0)
+            self._say_action = act
+            if hasattr(self, "sound") and self.sound is not None:
+                self.sound.play("mutter")
+            return True
+        return False
 
     def _check_achievements(self, save: bool = True) -> list[dict]:
         """检测新解锁成就，发放好感奖励并弹出庆祝气泡。"""
@@ -688,6 +754,7 @@ class PetApp:
 
     def _tick_body(self) -> None:
         now = time.time()
+        self._check_waiting_reminder(now)
         self._check_fullscreen_hide(now)
         if getattr(self, "_window_hidden", False):
             self._update_pomodoro()
@@ -1026,6 +1093,8 @@ class PetApp:
             else None
         )
         say_clickable = bool(self.say_text and getattr(self, "_say_action", None))
+        say_source = str(getattr(self, "active_source", "") or "") if self.state != "idle" else ""
+        active_agent_count = int(getattr(self, "active_agent_count", 0) or 0)
         render_key = (
             frame_idx,
             self.state,
@@ -1034,6 +1103,8 @@ class PetApp:
             self.pounce_state,
             self.say_text,
             say_clickable,
+            say_source,
+            active_agent_count,
             display_step,
             progress_key,
             tuple(sorted(self.prefs.items())),
@@ -1087,6 +1158,8 @@ class PetApp:
             fishing_phase=fish_phase,
             fishing_catch=self.fishing_catch,
             say_clickable=say_clickable,
+            say_source=say_source,
+            active_agent_count=active_agent_count,
         )
 
         if frame.size != (self.phys_w, self.phys_h):
@@ -1171,8 +1244,11 @@ class PetApp:
 
     # ---- 状态轮询与会话探测 ----
     def _poll_status(self) -> None:
-        st, msg, step, prog = read_status()
-        act = read_status_action()
+        snap = read_agent_snapshot(pinned_source=getattr(self, "_pinned_source", None))
+        st, msg, step, prog = snap["state"], snap["msg"], snap["step"], snap["progress"]
+        act = snap["action"]
+        self.active_source = snap["source"]
+        self.active_agent_count = snap["active_count"]
         new_prefs = read_prefs()
         prefs_changed = new_prefs != self.prefs
         if self._boot:
@@ -1934,6 +2010,9 @@ class PetApp:
             ry = getattr(_e, "y", self.phys_h // 3) / max(1, self.phys_h)
             if self.say_text and getattr(self, "_say_action", None) and ry < 0.40:
                 self._execute_say_action()
+                return
+            if getattr(self, "active_agent_count", 0) > 1 and ry > 0.86:
+                self._cycle_agent_source()
                 return
             if self.box_active:
                 self._pop_from_box()

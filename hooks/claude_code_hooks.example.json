@@ -1,0 +1,45 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"D:\\编程档案\\My_Projects\\pet\\hooks\\claude_code_pet_hook.py\""
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"D:\\编程档案\\My_Projects\\pet\\hooks\\claude_code_pet_hook.py\""
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"D:\\编程档案\\My_Projects\\pet\\hooks\\claude_code_pet_hook.py\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"D:\\编程档案\\My_Projects\\pet\\hooks\\claude_code_pet_hook.py\""
+          }
+        ]
+      }
+    ]
+  }
+}

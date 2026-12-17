@@ -1495,6 +1495,128 @@ class TestP0FixesAndMischief(unittest.TestCase):
         ):
             self.assertIn(token, ui_src)
 
+    def test_agent_linkage_v2_multisource_inbox_hooks_and_mcp(self) -> None:
+        """Agent 联动 v2：多源优先级仲裁、TTL 清理、事件收件箱去重、code/rerun 动作、Hook 与 MCP。"""
+        import json as _json
+        import subprocess
+        import sys as _sys
+
+        import xiaohei.agent_bridge as bridge
+        from xiaohei.app import PetApp
+        from xiaohei.renderer import composite_frame, load_idle_frames
+
+        t = 1000.0
+        # 1. 多源优先级仲裁与轮切
+        bridge.upsert_source_status("running", "pytest 执行中", step="3/10", source="cli", now=t)
+        bridge.upsert_source_status(
+            "waiting",
+            "等你拍板啦~",
+            action={"type": "focus", "target": "Antigravity", "label": "切回"},
+            source="antigravity",
+            now=t + 2,
+        )
+        snap = bridge.read_agent_snapshot(now=t + 3)
+        self.assertEqual(snap["source"], "antigravity")
+        self.assertEqual(snap["state"], "waiting")
+        self.assertEqual(snap["active_count"], 2)
+        self.assertEqual(bridge.cycle_active_source("antigravity", now=t + 3), "cli")
+
+        # 2. 事件收件箱去重与清空
+        bridge.clear_events()
+        bridge.upsert_source_status("done", "构建成功", source="cli", now=t + 10)
+        bridge.upsert_source_status("done", "构建成功", source="cli", now=t + 12)
+        bridge.upsert_source_status(
+            "failed", "测试报错",
+            action={"type": "code", "target": "app.py:42", "label": "跳报错"},
+            source="claude_code", now=t + 20,
+        )
+        evs = bridge.read_events(limit=10)
+        self.assertEqual(len(evs), 2)
+        self.assertEqual(evs[0]["action"]["type"], "code")
+        bridge.clear_events()
+        self.assertEqual(bridge.read_events(limit=10), [])
+
+        # 3. 过期清理
+        self.assertEqual(bridge.read_agent_snapshot(now=t + 3000.0)["active_count"], 0)
+
+        # 4. 渲染状态色气泡 + 来源徽标 + 多任务底带角标
+        frames = load_idle_frames()
+        im_idle = composite_frame(cat=frames[0], state="idle", t=0.0, say_text="你好")
+        im_wait = composite_frame(
+            cat=frames[0], state="waiting", t=0.0, say_text="等你拍板",
+            say_clickable=True, say_source="antigravity", active_agent_count=2,
+        )
+        im_fail = composite_frame(
+            cat=frames[0], state="failed", t=0.0, say_text="构建失败",
+            say_clickable=True, say_source="claude_code", active_agent_count=1,
+        )
+        self.assertNotEqual(im_idle.tobytes(), im_wait.tobytes())
+        self.assertNotEqual(im_wait.tobytes(), im_fail.tobytes())
+
+        # 5. PetApp 等待超时提醒、code/rerun 动作执行、点击底带切换来源
+        app = object.__new__(PetApp)
+        app.prefs = dict(self.config.DEFAULT_PREFS)
+        app.prefs["waiting_remind_sec"] = 30
+        app.state = "waiting"
+        app.say_text = ""
+        app.say_until = 0.0
+        app._say_action = None
+        app.status_action = {"type": "focus", "target": "Antigravity", "label": "切回"}
+        app.squish_started_at = 0.0
+        app.sound = type("S", (), {"play": lambda _s, _k: True})()
+        app._waiting_since = 0.0
+        app._waiting_reminded = False
+        self.assertFalse(app._check_waiting_reminder(now=100.0))
+        self.assertTrue(app._check_waiting_reminder(now=131.0))
+        self.assertFalse(app._check_waiting_reminder(now=140.0))
+
+        with patch("xiaohei.app.shutil.which", return_value="code"), patch("xiaohei.app.subprocess.Popen") as mp:
+            self.assertTrue(app._execute_say_action({"type": "code", "target": "app.py:88", "label": "app.py"}))
+            mp.assert_called_once_with(["code", "-g", "app.py:88"])
+        with patch("xiaohei.app.subprocess.Popen") as mp:
+            self.assertTrue(app._execute_say_action({"type": "rerun", "target": "pytest", "cwd": ".", "label": "重跑"}))
+            mp.assert_called_once_with("pytest", shell=True, cwd=".")
+
+        bridge.upsert_source_status("running", "任务A", source="cli")
+        bridge.upsert_source_status("waiting", "任务B", source="claude_code")
+        app.active_source = "claude_code"
+        app.active_agent_count = 2
+        app.phys_w = 220
+        app.phys_h = 220
+        app.phys_state = "ground"
+        app.box_active = False
+        app.facing = 1
+        app._drag = {"moved": False, "speed": 0.0, "last_t": None}
+        app.root = type("R", (), {"winfo_x": lambda _s: 0, "winfo_y": lambda _s: 0})()
+        app.on_release(types.SimpleNamespace(x=110, y=205))
+        self.assertEqual(app.active_source, "cli")
+
+        # 6. Claude Code Hook 与 MCP Server 协议校验
+        base = self.config.BASE_DIR
+        cc_hook = os.path.join(base, "hooks", "claude_code_pet_hook.py")
+        env = dict(os.environ)
+        env["XIAOHEI_PET_DIR"] = self.config.USER_PET_DIR
+        subprocess.run(
+            [_sys.executable, cc_hook],
+            input=_json.dumps({"hook_event_name": "Notification", "message": "需要确认"}),
+            text=True, capture_output=True, env=env, check=True,
+        )
+        self.assertEqual(bridge.read_agent_snapshot()["sources"]["claude_code"]["state"], "waiting")
+
+        import pet_ctl
+        settings_file = os.path.join(self._tmp.name, "claude_settings.json")
+        pet_ctl.install_claude_hooks(settings_file, cc_hook)
+        pet_ctl.install_claude_hooks(settings_file, cc_hook)
+        with open(settings_file, "r", encoding="utf-8") as f:
+            merged = _json.load(f)
+        self.assertEqual(len(merged["hooks"]["Stop"]), 1)
+
+        import pet_mcp
+        init_resp = pet_mcp.handle_rpc_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "xiaohei-desktop-pet")
+        list_resp = pet_mcp.handle_rpc_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        self.assertIn("pet_notify", [tool["name"] for tool in list_resp["result"]["tools"]])
+
 
 if __name__ == "__main__":
     unittest.main()

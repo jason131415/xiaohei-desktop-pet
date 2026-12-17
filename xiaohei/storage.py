@@ -6,6 +6,11 @@ import os
 import time
 from typing import Optional, Tuple
 
+from .agent_bridge import (
+    normalize_action,
+    read_agent_snapshot,
+    upsert_source_status,
+)
 from .config import (
     ACCESSORY_KEYS,
     DEFAULT_PREFS,
@@ -37,58 +42,32 @@ def write_status(
     step: str = "",
     progress: Optional[dict] = None,
     action: Optional[dict] = None,
+    source: str = "default",
 ) -> None:
-    payload = {
-        "state": state,
-        "msg": msg,
-        "step": step,
-        "progress": progress,
-        "updated": time.time(),
-    }
-    if isinstance(action, dict) and action.get("type") and action.get("target"):
-        payload["action"] = {
-            "type": str(action["type"]),
-            "target": str(action["target"]),
-            "label": str(action.get("label", "") or ""),
-        }
-    _atomic_write_json(STATUS_JSON, payload)
+    upsert_source_status(
+        state=state,
+        msg=msg,
+        step=step,
+        progress=progress,
+        action=action,
+        source=source,
+    )
 
 
 def read_status() -> Tuple[str, str, str, Optional[dict]]:
-    try:
-        with open(STATUS_JSON, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        st = d.get("state", "idle")
-        if st not in STATES:
-            st = "idle"
-        return (
-            st,
-            d.get("msg", ""),
-            d.get("step", ""),
-            d.get("progress"),
-        )
-    except Exception:
-        return "idle", "", "", None
+    snap = read_agent_snapshot()
+    return (
+        snap["state"],
+        snap["msg"],
+        snap["step"],
+        snap["progress"],
+    )
 
 
 def read_status_action() -> Optional[dict]:
-    """读取 status.json 中可选的气泡点击动作（open / focus / copy）。"""
-    try:
-        with open(STATUS_JSON, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        act = d.get("action")
-        if isinstance(act, dict):
-            atype = str(act.get("type", "")).strip().lower()
-            target = str(act.get("target", "")).strip()
-            if atype in ("open", "focus", "copy") and target:
-                return {
-                    "type": atype,
-                    "target": target,
-                    "label": str(act.get("label", "") or "").strip(),
-                }
-    except Exception:
-        pass
-    return None
+    """读取 status.json 中可选的气泡点击动作（open / focus / copy / code / rerun）。"""
+    snap = read_agent_snapshot()
+    return normalize_action(snap.get("action"))
 
 
 def _sanitize_prefs(raw: dict) -> dict:
@@ -113,6 +92,7 @@ def _sanitize_prefs(raw: dict) -> dict:
     out["pet_scale"] = max(0.6, min(1.6, float(out.get("pet_scale", 1.0))))
     out["pomodoro_focus_min"] = max(1, min(120, int(out.get("pomodoro_focus_min", 25))))
     out["pomodoro_break_min"] = max(1, min(60, int(out.get("pomodoro_break_min", 5))))
+    out["waiting_remind_sec"] = max(15, min(600, int(out.get("waiting_remind_sec", 60))))
     if out.get("accessory") not in ACCESSORY_KEYS:
         out["accessory"] = "none"
     if out.get("autoplay_level") not in ("off", "normal", "lively"):

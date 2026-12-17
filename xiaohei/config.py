@@ -35,6 +35,7 @@ STATUS_JSON = os.path.join(USER_PET_DIR, "status.json")
 POSITION_JSON = os.path.join(USER_PET_DIR, "position.json")
 PREFS_JSON = os.path.join(USER_PET_DIR, "prefs.json")
 STATS_JSON = os.path.join(USER_PET_DIR, "stats.json")
+EVENTS_JSON = os.path.join(USER_PET_DIR, "events.json")
 LOG_PATH = os.path.join(USER_PET_DIR, "pet.log")
 
 MONITOR_EXE_NAME = os.environ.get("XIAOHEI_MONITOR_EXE", "WorkBuddy,Antigravity,Doubao")
@@ -58,6 +59,7 @@ DEFAULT_PREFS = {
     "autoplay_level": "normal",  # 自主玩耍频率：off / normal / lively
     "auto_hide_fullscreen": True,  # 前台全屏应用（游戏/视频/演示）时自动隐藏避让
     "global_hotkeys": True,      # 全局快捷键（Ctrl+Alt+H/D/P）
+    "waiting_remind_sec": 60,    # Agent 等待审批超时二次提醒（秒）
 }
 
 HOTKEY_HINT = "Ctrl+Alt+H 隐藏/显示 · Ctrl+Alt+D 勿扰 · Ctrl+Alt+P 番茄钟"

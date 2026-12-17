@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import os
+import time
 import tkinter as tk
 from typing import TYPE_CHECKING, Optional
 
 from .achievements import ACHIEVEMENT_REWARD_AFFECTION, evaluate_achievements, evaluate_fishing_codex
+from .agent_bridge import clear_events, read_agent_snapshot, read_events, source_badge
 from .behavior import affection_level, affection_level_name
 from .config import (
     ACCESSORIES,
@@ -39,6 +41,8 @@ class SettingsPanel:
         self._codex_widgets: dict[str, tuple[tk.Frame, tk.Label, tk.Label, tk.Label]] = {}
         self._ach_header: Optional[tk.Label] = None
         self._ach_widgets: dict[str, tuple[tk.Frame, tk.Label, tk.Label, tk.Label]] = {}
+        self._agent_active_lbl: Optional[tk.Label] = None
+        self._agent_events_box: Optional[tk.Frame] = None
 
     def open(self) -> None:
         if self.win is not None:
@@ -105,7 +109,7 @@ class SettingsPanel:
         tab_bar = tk.Frame(outer, bg=bg)
         tab_bar.pack(fill="x", pady=(0, 9))
         self._tab_buttons = {}
-        for tkey, tlabel in (("main", "⚙ 控制与设置"), ("achievements", "🏆 成就与图鉴")):
+        for tkey, tlabel in (("main", "⚙ 控制与设置"), ("agents", "📡 Agent 动态"), ("achievements", "🏆 成就与图鉴")):
             btn = tk.Button(
                 tab_bar,
                 text=tlabel,
@@ -125,8 +129,9 @@ class SettingsPanel:
         content_holder.pack(fill="both", expand=True)
 
         tab_main = tk.Frame(content_holder, bg=bg)
+        tab_agents = tk.Frame(content_holder, bg=bg)
         tab_ach = tk.Frame(content_holder, bg=bg)
-        self._tab_frames = {"main": tab_main, "achievements": tab_ach}
+        self._tab_frames = {"main": tab_main, "agents": tab_agents, "achievements": tab_ach}
         tab_main.pack(fill="both", expand=True)
         self._active_tab = "main"
 
@@ -310,7 +315,26 @@ class SettingsPanel:
             font=(font_family, 8),
         ).pack(anchor="w", pady=(2, 0))
 
-        # ==================== Tab 2: 成就与垂钓图鉴 ====================
+        # ==================== Tab 2: Agent 动态 ====================
+        c_live = make_card(tab_agents, "📡 当前活跃 Agent 状态池")
+        self._agent_active_lbl = tk.Label(c_live, text="暂无活跃 Agent", bg=card_bg, fg=muted, font=(font_family, 9), justify="left")
+        self._agent_active_lbl.pack(anchor="w")
+
+        c_inbox = make_card(tab_agents, "📥 最近通知收件箱（支持快捷跳转）")
+        inbox_bar = tk.Frame(c_inbox, bg=card_bg)
+        inbox_bar.pack(fill="x", pady=(0, 4))
+        tk.Button(
+            inbox_bar, text="刷新列表", command=self.refresh,
+            bg="#EEF2FF", fg=fg, relief="flat", padx=8, pady=2, font=(font_family, 8), cursor="hand2"
+        ).pack(side="left", padx=(0, 6))
+        tk.Button(
+            inbox_bar, text="清空记录", command=lambda: (clear_events(), self.refresh()),
+            bg="#FEE2E2", fg="#991B1B", relief="flat", padx=8, pady=2, font=(font_family, 8), cursor="hand2"
+        ).pack(side="left")
+        self._agent_events_box = tk.Frame(c_inbox, bg=card_bg)
+        self._agent_events_box.pack(fill="x")
+
+        # ==================== Tab 3: 成就与垂钓图鉴 ====================
         c_codex = make_card(tab_ach, "🎣 垂钓战利品图鉴")
         self._codex_header = tk.Label(c_codex, text="", bg=card_bg, fg=accent, font=(font_family, 9, "bold"))
         self._codex_header.pack(anchor="w", pady=(0, 5))
@@ -496,6 +520,50 @@ class SettingsPanel:
                 fg="#059669" if unlocked else "#9CA3AF",
             )
             desc_lbl.configure(bg=cell_bg, fg="#374151" if unlocked else "#9CA3AF")
+
+        # 刷新 Agent 状态池与事件收件箱
+        if self._agent_active_lbl is not None:
+            snap = read_agent_snapshot()
+            act_keys = snap.get("active_sources") or []
+            if not act_keys:
+                self._agent_active_lbl.configure(text="当前所有 Agent 均处于待命状态")
+            else:
+                lines = []
+                for sk in act_keys:
+                    ent = snap["sources"].get(sk, {})
+                    b = source_badge(sk) or sk
+                    lines.append(f"[{b}] {ent.get('state', 'idle')} · {ent.get('msg') or ent.get('step') or '运行中'}")
+                self._agent_active_lbl.configure(text="\n".join(lines))
+
+        if self._agent_events_box is not None:
+            for child in list(getattr(self._agent_events_box, "winfo_children", lambda: [])()):
+                try:
+                    child.destroy()
+                except Exception:
+                    pass
+            events = read_events(limit=8)
+            ff = "Microsoft YaHei UI" if IS_WINDOWS else "Sans"
+            if not events:
+                tk.Label(self._agent_events_box, text="暂无历史事件", bg="#FFFFFF", fg="#666B76", font=(ff, 9)).pack(anchor="w")
+            else:
+                for ev in events:
+                    row = tk.Frame(self._agent_events_box, bg="#F9FAFB", padx=6, pady=3)
+                    row.pack(fill="x", pady=(0, 3))
+                    t_str = time.strftime("%H:%M", time.localtime(float(ev.get("ts", 0) or 0)))
+                    b = source_badge(str(ev.get("source", ""))) or "PET"
+                    tk.Label(
+                        row,
+                        text=f"{t_str} [{b}] {ev.get('msg', '')[:26]}",
+                        bg="#F9FAFB", fg="#22242A", font=(ff, 8), anchor="w",
+                    ).pack(side="left", fill="x", expand=True)
+                    act = ev.get("action")
+                    if isinstance(act, dict) and act.get("type") and act.get("target"):
+                        tk.Button(
+                            row,
+                            text=act.get("label") or act["type"],
+                            command=lambda a=act: self.app._execute_say_action(action_override=a),
+                            bg="#DBEAFE", fg="#1D4ED8", relief="flat", padx=6, pady=1, font=(ff, 8), cursor="hand2",
+                        ).pack(side="right")
 
         for k, var in self._vars.items():
             if k == "autostart":

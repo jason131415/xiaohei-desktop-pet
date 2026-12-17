@@ -1,20 +1,15 @@
-"""宠物状态桥 CLI。
+"""宠物状态桥 CLI（支持多源 Agent 隔离、可点击动作、命令托管、事件历史与 Hook 一键安装）。
 
 用法：
-    python pet_ctl.py set <state> [msg] [--step "<子步骤>"] [--progress <cur>/<total>]
-                          [--open <路径或URL> | --focus <窗口标题> | --copy <文本>]
+    python pet_ctl.py set <state> [msg] [--source <来源>] [--step "<子步骤>"] [--progress <cur>/<total>]
+                          [--open <路径或URL> | --focus <窗口标题> | --copy <文本> | --code <文件:行号> | --rerun <命令>]
                           [--action-label "<提示标签>"]
-    python pet_ctl.py run [--title "<任务名>"] [--log <日志路径>] -- <命令...>
+    python pet_ctl.py run [--source <来源>] [--title "<任务名>"] [--log <日志路径>] -- <命令...>
     python pet_ctl.py get
-    python pet_ctl.py reset
-    python pet_ctl.py prefs [key] [true|false]    # 列出 / 设置 / 恢复
-
-state 取值：idle / thinking / running / waiting / done / failed / sleeping
-
-进度会被写进 status.json 的 progress 字段，由小黑在气泡下方画一条进度条 + 文字。
-传入 --open / --focus / --copy 时，小黑气泡右上角会出现可点击标记，点击气泡即可跳转执行。
-prefs 控制宠物底带与互动开关：show_strip / show_step_text / show_progress_bar / show_count /
-compact / sound / dnd / auto_hide_fullscreen / global_hotkeys。
+    python pet_ctl.py events [--limit 10]
+    python pet_ctl.py reset [--source <来源>]
+    python pet_ctl.py install-hooks [--target claude|antigravity|all]
+    python pet_ctl.py prefs [key] [true|false]
 """
 from __future__ import annotations
 
@@ -26,29 +21,27 @@ import threading
 import time
 from collections import deque
 
-USER_PET_DIR = os.environ.get(
-    "XIAOHEI_PET_DIR",
-    os.path.join(os.path.expanduser("~"), ".workbuddy", "pet"),
+from xiaohei.agent_bridge import (
+    read_agent_snapshot,
+    read_events,
+    upsert_source_status,
 )
-STATUS_JSON = os.path.join(USER_PET_DIR, "status.json")
-PREFS_JSON = os.path.join(USER_PET_DIR, "prefs.json")
+from xiaohei.config import PREFS_JSON, STATES, STATUS_JSON, USER_PET_DIR
+
 LAST_RUN_LOG = os.path.join(USER_PET_DIR, "last_run.log")
-STATES = ("idle", "thinking", "running", "waiting", "done", "failed", "sleeping")
 
 DEFAULT_PREFS = {
-    "show_strip": True,            # 总开关：false 时整个底带都不画
-    "show_step_text": True,        # 步骤文字
-    "show_progress_bar": True,     # 4px 进度条
-    "show_count": True,            # 右下角 i/n 计数
-    "compact": False,              # 紧凑模式：自动关掉步骤文字
-    "sound": True,                 # 音效总开关
-    "dnd": False,                  # 勿扰模式：暂停自言自语和光标扑击
-    "auto_hide_fullscreen": True,  # 前台全屏应用时自动隐藏避让
-    "global_hotkeys": True,        # 全局快捷键（Ctrl+Alt+H/D/P）
+    "show_strip": True,
+    "show_step_text": True,
+    "show_progress_bar": True,
+    "show_count": True,
+    "compact": False,
+    "sound": True,
+    "dnd": False,
+    "auto_hide_fullscreen": True,
+    "global_hotkeys": True,
 }
-
 PREFS_KEYS = tuple(DEFAULT_PREFS.keys())
-
 _TRUTHY = {"true", "1", "yes", "on"}
 _FALSY = {"false", "0", "no", "off"}
 
@@ -63,11 +56,10 @@ def _parse_bool(v: str) -> bool:
 
 
 def _ensure() -> None:
-    os.makedirs(os.path.dirname(STATUS_JSON), exist_ok=True)
+    os.makedirs(USER_PET_DIR, exist_ok=True)
 
 
 def _parse_progress(spec: str) -> dict | None:
-    """解析 "2/7" 或 "2/7/29"（cur/total[/percent]）。"""
     if not spec:
         return None
     parts = spec.split("/")
@@ -86,39 +78,13 @@ def _parse_progress(spec: str) -> dict | None:
     return {"current": cur, "total": total, "percent": pct}
 
 
-def _write_status_payload(
-    state: str,
-    msg: str,
-    step: str = "",
-    prog: dict | None = None,
-    action: dict | None = None,
-) -> None:
-    _ensure()
-    payload: dict = {
-        "state": state,
-        "msg": msg,
-        "step": step,
-        "progress": prog,
-        "updated": time.time(),
-    }
-    if isinstance(action, dict) and action.get("type") and action.get("target"):
-        payload["action"] = {
-            "type": str(action["type"]),
-            "target": str(action["target"]),
-            "label": str(action.get("label", "") or ""),
-        }
-    tmp = STATUS_JSON + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False)
-    os.replace(tmp, STATUS_JSON)
-
-
 def cmd_set(
     state: str,
     msg: str,
     step: str = "",
     progress: str = "",
     action: dict | None = None,
+    source: str = "default",
 ) -> None:
     if state not in STATES:
         print(f"unknown state: {state}（应为 {STATES}）", file=sys.stderr)
@@ -132,9 +98,9 @@ def cmd_set(
             print(str(e), file=sys.stderr)
             sys.exit(2)
 
-    _write_status_payload(state, msg, step, prog, action)
+    upsert_source_status(state, msg, step, prog, action, source=source)
 
-    pieces = [f"state={state}", f"msg={msg!r}"]
+    pieces = [f"source={source}", f"state={state}", f"msg={msg!r}"]
     if step:
         pieces.append(f"step={step!r}")
     if prog:
@@ -148,8 +114,9 @@ def cmd_run(
     command: list[str],
     title: str = "",
     log_path: str = "",
+    source: str = "cli",
 ) -> int:
-    """运行外部命令并实时驱动小黑状态；失败时自动保存尾部日志并绑定气泡点击打开。"""
+    """运行外部命令并实时驱动小黑状态；失败时保存日志并绑定一键重跑/查看日志动作。"""
     if not command:
         print("run 需要提供要执行的命令，例如：python pet_ctl.py run -- pytest", file=sys.stderr)
         return 2
@@ -159,7 +126,8 @@ def cmd_run(
         display = display[:27] + "…"
 
     start_ts = time.time()
-    _write_status_payload("running", f"运行中: {display}", "启动中…", None, None)
+    cwd = os.getcwd()
+    upsert_source_status("running", f"运行中: {display}", "启动中…", None, None, source=source)
 
     tail_lines: deque[str] = deque(maxlen=200)
     stop_event = threading.Event()
@@ -167,7 +135,7 @@ def cmd_run(
     def _heartbeat() -> None:
         while not stop_event.wait(2.0):
             elapsed = int(time.time() - start_ts)
-            _write_status_payload("running", f"运行中: {display}", f"已运行 {elapsed}s", None, None)
+            upsert_source_status("running", f"运行中: {display}", f"已运行 {elapsed}s", None, None, source=source, record_event=False)
 
     hb = threading.Thread(target=_heartbeat, daemon=True)
     hb.start()
@@ -184,12 +152,13 @@ def cmd_run(
     except OSError as exc:
         stop_event.set()
         hb.join(timeout=0.5)
-        _write_status_payload(
+        upsert_source_status(
             "failed",
             f"无法启动: {display}",
             str(exc)[:22],
             None,
             {"type": "copy", "target": str(exc), "label": "复制错误"},
+            source=source,
         )
         print(f"[pet] 启动命令失败: {exc}", file=sys.stderr)
         return 127
@@ -233,42 +202,97 @@ def cmd_run(
             if actual_log_path
             else None
         )
-        _write_status_payload("done", f"完成: {display} ({dur_txt})", f"耗时 {dur_txt}", None, action)
+        upsert_source_status("done", f"完成: {display} ({dur_txt})", f"耗时 {dur_txt}", None, action, source=source)
     else:
         err_log = actual_log_path or LAST_RUN_LOG
         if not actual_log_path:
             try:
                 _ensure()
                 with open(err_log, "w", encoding="utf-8") as f:
-                    f.write(f"$ {' '.join(command)}\n# exit code: {rc}, elapsed: {dur_txt}\n\n")
+                    f.write(f"$ {' '.join(command)}\n# cwd: {cwd}\n# exit code: {rc}, elapsed: {dur_txt}\n\n")
                     f.writelines(tail_lines)
             except OSError:
                 err_log = ""
         action = (
             {"type": "open", "target": err_log, "label": "查看日志"}
             if err_log
-            else None
+            else {"type": "rerun", "target": " ".join(command), "cwd": cwd, "label": "一键重跑"}
         )
-        _write_status_payload(
+        upsert_source_status(
             "failed",
             f"失败(exit {rc}): {display}",
             f"点击气泡查看日志 ({dur_txt})",
             None,
             action,
+            source=source,
         )
     return rc
 
 
 def cmd_get() -> None:
-    if os.path.exists(STATUS_JSON):
-        with open(STATUS_JSON, encoding="utf-8") as f:
-            print(f.read(), end="")
-    else:
-        print("{}")
+    snap = read_agent_snapshot()
+    print(json.dumps(snap, ensure_ascii=False, indent=2))
 
 
-def cmd_reset() -> None:
-    cmd_set("idle", "", "", "", None)
+def cmd_events(limit: int = 10) -> None:
+    events = read_events(limit=limit)
+    if not events:
+        print("(暂无 Agent 事件记录)")
+        return
+    for ev in events:
+        t_str = time.strftime("%H:%M:%S", time.localtime(float(ev.get("ts", 0) or 0)))
+        src = ev.get("source", "default")
+        st = ev.get("state", "idle")
+        msg = ev.get("msg", "")
+        act = ev.get("action")
+        act_hint = f" [{act['type']}:{act.get('label') or act['target']}]" if isinstance(act, dict) else ""
+        print(f"  {t_str} [{src}] ({st}) {msg}{act_hint}")
+
+
+def cmd_reset(source: str = "default") -> None:
+    upsert_source_status("idle", "", "", None, None, source=source, record_event=False)
+    print(f"[pet] reset source={source}")
+
+
+def install_claude_hooks(settings_path: str, hook_script: str, py_exe: str = "python") -> str:
+    """安全合并 Claude Code Hook 配置到目标 settings.json（幂等，不覆盖已有 Hook）。"""
+    os.makedirs(os.path.dirname(os.path.abspath(settings_path)), exist_ok=True)
+    data: dict = {}
+    if os.path.isfile(settings_path):
+        try:
+            with open(settings_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    hooks = data.setdefault("hooks", {})
+    cmd_str = f'{py_exe} "{os.path.abspath(hook_script)}"'
+    for ev_name, matcher in (
+        ("UserPromptSubmit", None),
+        ("PreToolUse", "*"),
+        ("Notification", None),
+        ("Stop", None),
+    ):
+        entries = hooks.setdefault(ev_name, [])
+        already = any(
+            isinstance(e, dict)
+            and any(
+                isinstance(h, dict) and "claude_code_pet_hook.py" in str(h.get("command", ""))
+                for h in (e.get("hooks") or [])
+            )
+            for e in entries
+        )
+        if not already:
+            entry: dict = {"hooks": [{"type": "command", "command": cmd_str}]}
+            if matcher:
+                entry["matcher"] = matcher
+            entries.append(entry)
+    tmp = settings_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, settings_path)
+    return settings_path
 
 
 def _load_prefs() -> dict:
@@ -316,6 +340,77 @@ def cmd_prefs(key: str | None = None, value: str | None = None) -> None:
     print(f"[pet] prefs {key} = {prefs[key]}")
 
 
+def _dispatch_set(args: list[str]) -> None:
+    if not args:
+        print("set 需要 state 参数", file=sys.stderr)
+        sys.exit(2)
+    state = args[0]
+    rest = args[1:]
+    step = ""
+    progress = ""
+    source = "default"
+    action_type = ""
+    action_target = ""
+    action_label = ""
+    msg_tokens: list[str] = []
+    i = 0
+    while i < len(rest):
+        a = rest[i]
+        if a in ("--step", "-s") and i + 1 < len(rest):
+            step = rest[i + 1]
+            i += 2
+        elif a in ("--progress", "-p") and i + 1 < len(rest):
+            progress = rest[i + 1]
+            i += 2
+        elif a in ("--source", "--from") and i + 1 < len(rest):
+            source = rest[i + 1]
+            i += 2
+        elif a in ("--open", "--focus", "--copy", "--code", "--rerun") and i + 1 < len(rest):
+            action_type = a[2:]
+            action_target = rest[i + 1]
+            i += 2
+        elif a == "--action-label" and i + 1 < len(rest):
+            action_label = rest[i + 1]
+            i += 2
+        elif a.startswith("--"):
+            print(f"未知选项或缺少参数: {a}", file=sys.stderr)
+            sys.exit(2)
+        else:
+            msg_tokens.append(a)
+            i += 1
+    msg = " ".join(msg_tokens)
+    action = (
+        {"type": action_type, "target": action_target, "label": action_label}
+        if action_type and action_target
+        else None
+    )
+    cmd_set(state, msg, step, progress, action, source=source)
+
+
+def _dispatch_run(args: list[str]) -> int:
+    title = ""
+    log_path = ""
+    source = "cli"
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if a in ("--title", "-t") and i + 1 < len(args):
+            title = args[i + 1]
+            i += 2
+        elif a in ("--log", "-l") and i + 1 < len(args):
+            log_path = args[i + 1]
+            i += 2
+        elif a in ("--source", "--from") and i + 1 < len(args):
+            source = args[i + 1]
+            i += 2
+        else:
+            break
+    return cmd_run(args[i:], title=title, log_path=log_path, source=source)
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         print(__doc__)
@@ -324,12 +419,24 @@ def main() -> None:
     if cmd == "set":
         _dispatch_set(sys.argv[2:])
     elif cmd == "run":
-        rc = _dispatch_run(sys.argv[2:])
-        sys.exit(rc)
+        sys.exit(_dispatch_run(sys.argv[2:]))
     elif cmd == "get":
         cmd_get()
+    elif cmd == "events":
+        limit = 10
+        if len(sys.argv) >= 4 and sys.argv[2] in ("--limit", "-n"):
+            limit = int(sys.argv[3])
+        cmd_events(limit=limit)
     elif cmd in ("reset", "clear"):
-        cmd_reset()
+        src = "default"
+        if len(sys.argv) >= 4 and sys.argv[2] == "--source":
+            src = sys.argv[3]
+        cmd_reset(source=src)
+    elif cmd == "install-hooks":
+        root = os.path.dirname(os.path.abspath(__file__))
+        claude_settings = os.path.join(os.path.expanduser("~"), ".claude", "settings.json")
+        out = install_claude_hooks(claude_settings, os.path.join(root, "hooks", "claude_code_pet_hook.py"))
+        print(f"[pet] Claude Code hooks 已安装到: {out}")
     elif cmd == "prefs":
         key = sys.argv[2] if len(sys.argv) > 2 else None
         value = sys.argv[3] if len(sys.argv) > 3 else None
@@ -341,91 +448,6 @@ def main() -> None:
     else:
         print(__doc__)
         sys.exit(2)
-
-
-def _dispatch_set(args: list[str]) -> None:
-    """set <state> [msg] [--step X] [--progress Y] [--open|--focus|--copy TARGET] [--action-label L]"""
-    if not args:
-        print("set 需要 state 参数", file=sys.stderr)
-        sys.exit(2)
-    state = args[0]
-    rest = args[1:]
-
-    step = ""
-    progress = ""
-    action_type = ""
-    action_target = ""
-    action_label = ""
-    msg_tokens: list[str] = []
-    i = 0
-    while i < len(rest):
-        a = rest[i]
-        if a in ("--step", "-s"):
-            if i + 1 >= len(rest):
-                print("--step 需要参数", file=sys.stderr)
-                sys.exit(2)
-            step = rest[i + 1]
-            i += 2
-        elif a in ("--progress", "-p"):
-            if i + 1 >= len(rest):
-                print("--progress 需要参数", file=sys.stderr)
-                sys.exit(2)
-            progress = rest[i + 1]
-            i += 2
-        elif a in ("--open", "--focus", "--copy"):
-            if i + 1 >= len(rest):
-                print(f"{a} 需要参数", file=sys.stderr)
-                sys.exit(2)
-            action_type = a[2:]
-            action_target = rest[i + 1]
-            i += 2
-        elif a == "--action-label":
-            if i + 1 >= len(rest):
-                print("--action-label 需要参数", file=sys.stderr)
-                sys.exit(2)
-            action_label = rest[i + 1]
-            i += 2
-        elif a.startswith("--"):
-            print(f"未知选项 {a}", file=sys.stderr)
-            sys.exit(2)
-        else:
-            msg_tokens.append(a)
-            i += 1
-    msg = " ".join(msg_tokens)
-    action = (
-        {"type": action_type, "target": action_target, "label": action_label}
-        if action_type and action_target
-        else None
-    )
-    cmd_set(state, msg, step, progress, action)
-
-
-def _dispatch_run(args: list[str]) -> int:
-    """run [--title X] [--log PATH] [--] <command...>"""
-    title = ""
-    log_path = ""
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            i += 1
-            break
-        if a in ("--title", "-t"):
-            if i + 1 >= len(args):
-                print("--title 需要参数", file=sys.stderr)
-                return 2
-            title = args[i + 1]
-            i += 2
-        elif a in ("--log", "-l"):
-            if i + 1 >= len(args):
-                print("--log 需要参数", file=sys.stderr)
-                return 2
-            log_path = args[i + 1]
-            i += 2
-        else:
-            break
-    command = args[i:]
-    return cmd_run(command, title=title, log_path=log_path)
 
 
 if __name__ == "__main__":
