@@ -32,9 +32,9 @@ Most desktop pets either embed a heavy Electron/Chromium runtime consuming hundr
 |---|---|
 | Heavy Electron/browser wrappers eating 300 MB+ RAM | **Zero web engine, ultra-lightweight**: Native Win32 layered transparent windows + `Pillow` only |
 | Stiff sprite loops with inconsistent art/colors across poses | **30 FPS `CatRig` + unified charcoal-black palette**: Live breathing, eye tracking, 6-segment tail physics, 4-frame running gait, and calibrated fur colors across every pose |
-| Either lifeless like a sticker or constantly distracting | **Autonomous life AI + circadian clock + DND**: Patrols, chases glowing butterflies, perches on active windows, or sleeps on its own—yet stays quiet during DND or Pomodoro focus |
+| Either lifeless like a sticker or constantly distracting | **Autonomous life AI + fullscreen auto-hide + boss key**: Adapts across day/night, auto-hides for fullscreen games/videos, and toggles instantly with `Ctrl+Alt+H` |
 | Toys pasted onto the pet window with no real desktop space | **True full-desktop transparent toy windows**: Spring-pendulum cat wand with tug-of-war, throwable yarn ball rallies, laser pinning, and 5-state mice with 200% DPI corner-hunt accuracy |
-| Pure novelty disconnected from developer workflows | **External AI Agent Status Bridge (`pet_ctl.py`)**: Atomic CLI updates for agent status, speech bubbles, step labels, and bottom progress bars |
+| Pure novelty disconnected from developer workflows | **Multi-Source AI Agent Ecosystem (CLI / Hooks / MCP)**: Concurrent agent registry, state-colored clickable bubbles, notification inbox, Antigravity & Claude Code hooks, and built-in stdio MCP server |
 
 ---
 
@@ -42,9 +42,9 @@ Most desktop pets either embed a heavy Electron/Chromium runtime consuming hundr
 
 ```mermaid
 flowchart LR
-    A["Multi-Source Inputs<br/>Zoned Petting · Control Panel<br/>Circadian Autoplay AI · pet_ctl.py CLI"] --> B["Dual-Layer Behavior & Physics<br/>Main States / Micro-Actions / Affection<br/>Gravity · Toy Physics · Pomodoro"]
-    B --> C["CatRig 30 FPS Compositor<br/>2D Rig · Eye Tracking · 4-Frame Gait<br/>Wardrobe · Particles · Bubbles & Progress"]
-    C --> D["Native Win32 Presentation<br/>True-Alpha Layered Window · High DPI<br/>Throttled Audio · System Tray Icon"]
+    A["Multi-Source Inputs<br/>Zoned Petting · Global Hotkeys<br/>Circadian AI · CLI / Hooks / MCP"] --> B["Behavior, Achievements & Agent Pool<br/>Main States / Achievements & Codex<br/>Multi-Source Arbitration · Physics · Pomodoro"]
+    B --> C["CatRig 30 FPS Compositor<br/>2D Rig · Eye Tracking · 4-Frame Gait<br/>Wardrobe · State-Colored Clickable Bubbles"]
+    C --> D["Native Win32 Presentation<br/>True-Alpha Layered Window · Fullscreen Auto-Hide<br/>Throttled Audio · Tray & Event Inbox"]
 ```
 
 ---
@@ -58,8 +58,8 @@ flowchart LR
   - **Toys**: Spring-pendulum cat wand (stalking, jumping, tug-of-war, feather bursts), 4-color throwable yarn ball (full-screen rallies & tangle easter egg), jitter-tracked laser pointer (0.5s pin & dart), and 5-state expressive mouse (cursor herding, speech quips, trophy carrying, auto-respawn).
   - **Fun & Mischief**: 4-frame disco dancing with beat audio, desktop fishing (catch dried fish, rare golden koi, mystery slipper, or empty can), cardboard box ambush, screen-edge peeking, 60ms foreground window perching, and playful cursor nudges.
   - **Snacks**: Dried Fish (`+5` affection + fading fishbone), Creamy Treat (`+7` affection + hearts), and Catnip (`+6` affection + 15s rainbow sparkle zoomies).
-- **Standalone Control Panel, Native Tray & Pomodoro**: Card-based native tkinter settings window for stats, quick play, Pomodoro presets (`15/25/45m` focus & `5/10m` break), wardrobe, live scale (`0.8x / 1.0x / 1.25x`), and Windows autostart, backed by a zero-dependency Win32 system tray icon.
-- **External AI Agent Status Bridge**: Drive Xiaohei from any local CLI, hook, or AI agent via [`pet_ctl.py`](pet_ctl.py) across 7 states (`idle`, `thinking`, `running`, `waiting`, `done`, `failed`, `sleeping`) with step labels and progress bars.
+- **3-Tab Control Panel, Global Hotkeys & Fullscreen Auto-Hide**: Native tkinter panel organized into **Control & Settings**, **Agent Feed**, and **Achievements & Codex** tabs—tracking **10 achievements** (`+5` affection each) and **4 fishing codex catches**, with zero-dependency Win32 global hotkeys (`Ctrl+Alt+H` boss key, `Ctrl+Alt+D` DND, `Ctrl+Alt+P` Pomodoro) and automatic fullscreen app avoidance.
+- **Multi-Source AI Agent Ecosystem (CLI + Hooks + MCP)**: Powered by [`agent_bridge.py`](xiaohei/agent_bridge.py) with concurrent multi-source status arbitration (`waiting > failed > running > thinking > done > idle`), a 25-event notification inbox, state-colored source-badged bubbles (`AG`/`CC`/`CLI`/`MCP`), 5 clickable action types (`open` / `focus` / `copy` / `code` / `rerun`), plug-and-play **Antigravity & Claude Code hooks**, and a zero-dependency stdio **MCP Server** ([`pet_mcp.py`](pet_mcp.py)).
 
 ---
 
@@ -115,6 +115,8 @@ Once `.venv` is ready, you can also double-click [`start.bat`](start.bat) to lau
 
 - **Zoned Petting**: Head = purring & hearts; belly = playful kick; tail = annoyed warning; rapid clicks trigger combo squish effects.
 - **Drag & Shake**: Lift by the scruff for pendulum physics and gravity landing; vigorous shaking triggers the spinning-stars dizzy easter egg.
+- **Global Hotkeys & Fullscreen Auto-Hide**: `Ctrl+Alt+H` toggles boss-key hide/show, `Ctrl+Alt+D` toggles DND, and `Ctrl+Alt+P` starts/pauses Pomodoro; Xiaohei automatically hides when a fullscreen game or video is active.
+- **Achievements & Fishing Codex**: Unlock **10 milestone badges** (`+5` affection each) and collect all **4 fishing catches** (Dried Fish, Rare Golden Koi, Mystery Slipper, Empty Can) in the control panel.
 - **Wardrobe Unlocks**:
   - 🎀 Bowtie (`0` affection) · 🧣 Warm Scarf (`10`) · 🕶 Sunglasses (`30`) · 👒 Straw Hat (`60`) · 🎅 Santa Hat (`100`) · 👓 Focus Glasses (auto-equipped during Pomodoro focus).
 
@@ -122,36 +124,42 @@ Once `.venv` is ready, you can also double-click [`start.bat`](start.bat) to lau
 
 ## External AI Agent Status Bridge
 
-Connect Claude Code hooks, Codex, WorkBuddy, or any local automation script via [`pet_ctl.py`](pet_ctl.py):
+Xiaohei ships with a multi-source agent status registry ([`xiaohei/agent_bridge.py`](xiaohei/agent_bridge.py)), CLI bridge ([`pet_ctl.py`](pet_ctl.py)), and zero-dependency **MCP Server** ([`pet_mcp.py`](pet_mcp.py)). Concurrent agents and CLI builds report independently without overwriting each other, prioritized by `waiting > failed > running > thinking > done > idle` with an automatic 25-item notification inbox (`events.json`):
 
 ```powershell
-# Report active task, current sub-step, and progress bar
-python pet_ctl.py set running "Building technical proposal" --step "Rendering 5-layer diagram" --progress 4/6
+# Multi-source updates with clickable bubble actions (open / focus / copy / code / rerun)
+python pet_ctl.py set running "Building technical proposal" --source workbuddy --step "Rendering diagram" --progress 4/6
+python pet_ctl.py set waiting "Waiting for approval" --source antigravity --focus Antigravity --action-label "Focus"
+python pet_ctl.py set failed "Test failed" --source cli --code "xiaohei/app.py:88" --action-label "Jump to line"
+python pet_ctl.py set failed "Build failed" --source cli --rerun "pytest -q" --action-label "Rerun"
 
-# Update lifecycle states
-python pet_ctl.py set thinking "Analyzing requirements..."
-python pet_ctl.py set waiting "Waiting for user review"
-python pet_ctl.py set done "All tasks completed!" --progress 6/6
-python pet_ctl.py set failed "Unit tests failed"
+# Wrap any CLI build/test command (live elapsed timer + automatic failure log link)
+python pet_ctl.py run --title "Run unit tests" -- .\.venv\Scripts\python.exe -m unittest discover -s tests
 
-# Inspect or reset status / toggle preferences
+# Inspect snapshot, view event inbox, install Claude Code hooks, or reset a source
 python pet_ctl.py get
-python pet_ctl.py reset
-python pet_ctl.py prefs dnd true
+python pet_ctl.py events --limit 10
+python pet_ctl.py install-hooks
+python pet_ctl.py reset --source cli
+python pet_ctl.py prefs auto_hide_fullscreen true
 ```
 
-### Built-In Antigravity Hook & Multi-App Support
+> Bubbles are color-coded by state (amber for `waiting`, coral red for `failed`, emerald for `done`, blue for clickable), show top-left source pills (`AG` / `CC` / `WB` / `CLI` / `MCP`), and display a clickable multi-task counter on the bottom strip to cycle between active agents.
 
-- **Antigravity (Automatic Lifecycle Hooks)**: Merge [`hooks/antigravity_hooks.example.json`](hooks/antigravity_hooks.example.json) into `~/.gemini/config/hooks.json` pointing to [`hooks/antigravity_pet_hook.py`](hooks/antigravity_pet_hook.py). Every turn start (`PreInvocation`), tool call (`PreToolUse`), question prompt, and completion/error (`Stop`) automatically updates Xiaohei's bubble, step label, and chime.
-- **WorkBuddy / Claude Code / Codex**: Call `pet_ctl.py set ...` from skills or hooks for fine-grained step & progress reporting.
+### Built-In Hooks, MCP Server & Multi-App Support
+
+- **Antigravity (Automatic Lifecycle Hooks)**: Merge [`hooks/antigravity_hooks.example.json`](hooks/antigravity_hooks.example.json) into `~/.gemini/config/hooks.json` pointing to [`hooks/antigravity_pet_hook.py`](hooks/antigravity_pet_hook.py) for automatic `AG` updates with clickable `focus`/`copy` actions.
+- **Claude Code (One-Click Hook Installer)**: Run `python pet_ctl.py install-hooks` to idempotently merge [`hooks/claude_code_pet_hook.py`](hooks/claude_code_pet_hook.py) into `~/.claude/settings.json` for `CC` prompt, tool, notification, and stop events.
+- **Any MCP Client (Built-In stdio MCP Server)**: Point Claude Desktop, Cursor, Antigravity, or Windsurf to `python pet_mcp.py` to expose `pet_set_status`, `pet_notify`, `pet_clear_source`, and `pet_get_events`.
 - **Closed Desktop Clients (e.g., Doubao)**: `SessionMonitor` watches comma-separated process prefixes (`WorkBuddy,Antigravity,Doubao` by default) to auto-wake Xiaohei when you're active.
 
 ### Optional Environment Variables
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `XIAOHEI_PET_DIR` | `%USERPROFILE%\.workbuddy\pet` | Runtime state directory (`status.json`, `prefs.json`, `position.json`, `stats.json`, `pet.log`) |
+| `XIAOHEI_PET_DIR` | `%USERPROFILE%\.workbuddy\pet` | Runtime state directory (`status.json`, `events.json`, `prefs.json`, `position.json`, `stats.json`, `pet.log`) |
 | `XIAOHEI_MONITOR_EXE` | `WorkBuddy,Antigravity,Doubao` | Comma-separated process name prefixes (case-insensitive) for multi-app activity detection |
+| `XIAOHEI_CLAUDE_WINDOW` | `Claude` | Window title keyword used by Claude Code hook `focus` actions |
 
 ---
 
@@ -160,7 +168,8 @@ python pet_ctl.py prefs dnd true
 ```text
 xiaohei-desktop-pet/
 ├── pet.py                      # Entry point (DPI awareness + single-instance mutex + PetApp)
-├── pet_ctl.py                  # External AI Agent status bridge CLI
+├── pet_ctl.py                  # External AI Agent status bridge CLI (set / run / events / install-hooks)
+├── pet_mcp.py                  # Zero-dependency JSON-RPC 2.0 stdio MCP Server
 ├── requirements.txt            # Runtime dependency (Pillow only)
 ├── start.bat                   # Silent Windows launcher (prefers local .venv)
 ├── build.bat / build_onefile.bat  # PyInstaller folder / single-file build scripts
@@ -168,21 +177,23 @@ xiaohei-desktop-pet/
 ├── gen_rig_parts.py            # 2D rig layer splitter into assets/rig/
 ├── normalize_cat_colors.py     # Cross-pose fur color calibration tool
 ├── soundsynth.py               # Procedural generator for 12 wav sound effects
-├── xiaohei/                    # Core application package (11 modules)
+├── xiaohei/                    # Core application package (13 modules)
 │   ├── app.py                  # PetApp 30 FPS main loop, interactions & autoplay AI
+│   ├── agent_bridge.py         # Multi-source agent pool, priority arbitration & event inbox
+│   ├── achievements.py         # 10 milestone achievements & 4-item fishing codex
 │   ├── behavior.py             # Dual-layer state machine, idle tiers & affection
 │   ├── rig.py                  # CatRig 2D layered rig, gait, dance & fishing engine
-│   ├── renderer.py             # True-alpha compositor, wardrobe, particles & status strip
+│   ├── renderer.py             # True-alpha compositor, state-colored clickable bubbles & strip
 │   ├── toys.py                 # Standalone layered toy windows, butterfly & paw prints
-│   ├── settings_ui.py          # Native tkinter card-based control panel
-│   ├── win32_platform.py       # High-DPI, Win32 layered rendering, tray & autostart
+│   ├── settings_ui.py          # Native tkinter 3-tab control panel (Settings / Agents / Codex)
+│   ├── win32_platform.py       # High-DPI, layered rendering, tray, hotkeys & fullscreen detection
 │   ├── storage.py              # Atomic persistence for prefs, status, position & stats
 │   ├── audio.py                # Priority & cooldown-throttled audio manager
 │   ├── logging_util.py         # File logging and uncaught exception hook
 │   └── config.py               # Global constants, circadian weights & dialogue lines
-├── hooks/                      # Antigravity lifecycle hook script & hooks.json template
+├── hooks/                      # Antigravity & Claude Code lifecycle hooks + config templates
 ├── tests/
-│   └── test_core.py            # 24 regression tests (rig, color uniformity, bridge, v6–v17)
+│   └── test_core.py            # 28 regression tests (rig, color uniformity, hotkeys, codex & Agent v2)
 ├── assets/                     # Icon, frames, 2D rig layers & 12 wav sound effects
 └── docs/images/                # README showcase images
 ```
@@ -204,8 +215,9 @@ Install `numpy` in your dev venv if you want to run the full color-uniformity re
 - [x] 30 FPS procedural 2D rig, unified charcoal-black palette, and 4-frame running gait
 - [x] Full-desktop physics toys (wand, yarn ball, laser, 5-state mouse) & 3 snacks
 - [x] Zoned petting, 5 unlockable wearables, disco dancing, desktop fishing & circadian autoplay AI
-- [x] Native control panel, Win32 system tray, Pomodoro focus timer & `pet_ctl.py` agent bridge
-- [x] Plug-and-play Antigravity lifecycle hook (`hooks/antigravity_pet_hook.py`)
+- [x] 3-tab control panel, Win32 system tray, global hotkeys (boss key/DND/Pomodoro) & fullscreen auto-hide
+- [x] 10 milestone achievements & 4-item fishing codex
+- [x] Multi-source agent pool, clickable state-colored bubbles (5 actions), event inbox, Antigravity & Claude Code hooks, and stdio MCP Server (`pet_mcp.py`)
 - [ ] Additional cat coat themes (calico, orange tabby, ragdoll)
 - [ ] Automated GitHub Releases builds
 
