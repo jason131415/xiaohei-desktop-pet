@@ -569,6 +569,7 @@ def composite_frame(
     dancing: bool = False,
     fishing_phase: Optional[str] = None,
     fishing_catch: Optional[str] = None,
+    say_clickable: bool = False,
 ) -> Image.Image:
     """合成一帧逻辑尺寸 RGBA 画布（保留真 alpha 供分层窗口使用）。"""
     canvas = Image.new("RGBA", (WIN_W, WIN_H), (0, 0, 0, 0))
@@ -680,7 +681,7 @@ def composite_frame(
         draw_cardboard_box(canvas, t=t)
 
     if say_text:
-        draw_say_bubble(canvas, say_text)
+        draw_say_bubble(canvas, say_text, clickable=say_clickable)
 
     draw_status_strip(canvas, step, progress, prefs)
 
@@ -768,7 +769,7 @@ def draw_status_strip(
         d.text((WIN_W - pad_x - tw, strip_top - 2), pct_txt, fill=text_color, font=font)
 
 
-def draw_say_bubble(canvas: Image.Image, text: str) -> None:
+def draw_say_bubble(canvas: Image.Image, text: str, clickable: bool = False) -> None:
     if not text:
         return
     d = ImageDraw.Draw(canvas)
@@ -813,17 +814,18 @@ def draw_say_bubble(canvas: Image.Image, text: str) -> None:
     x1 = min(WIN_W - 6, x0 + bw)
     y1 = y0 + bh
 
+    border_col = (59, 130, 246, 255) if clickable else (40, 40, 40, 255)
     tail_x = x0 + max(10, bw // 3)
     d.polygon(
         [(tail_x, y1 - 2), (tail_x + 12, y1 + 11), (tail_x + 22, y1 - 2)],
         fill=(255, 255, 255, 255),
-        outline=(40, 40, 40, 255),
+        outline=border_col,
     )
     d.rounded_rectangle(
         [x0, y0, x1, y1],
         radius=10,
         fill=(255, 255, 255, 255),
-        outline=(40, 40, 40, 255),
+        outline=border_col,
         width=2,
     )
 
@@ -831,6 +833,23 @@ def draw_say_bubble(canvas: Image.Image, text: str) -> None:
     for ln in lines:
         d.text((x0 + pad, ty), ln, fill=(45, 45, 45, 255), font=font)
         ty += line_h
+
+    if clickable:
+        # 右上角可点击跳转角标（蓝底白色 ↗ 矢量图标）
+        bx = min(WIN_W - 8, x1 - 1)
+        by = max(8, y0 + 1)
+        d.ellipse(
+            [bx - 6, by - 6, bx + 6, by + 6],
+            fill=(59, 130, 246, 255),
+            outline=(255, 255, 255, 255),
+            width=1,
+        )
+        d.line([(bx - 2.5, by + 2.5), (bx + 2.5, by - 2.5)], fill=(255, 255, 255, 255), width=2)
+        d.line(
+            [(bx - 0.5, by - 2.5), (bx + 2.5, by - 2.5), (bx + 2.5, by + 0.5)],
+            fill=(255, 255, 255, 255),
+            width=2,
+        )
 
 
 def draw_hearts(canvas: Image.Image, hearts: list[dict], now: Optional[float] = None) -> None:

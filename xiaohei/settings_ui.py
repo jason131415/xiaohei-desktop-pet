@@ -5,8 +5,15 @@ import os
 import tkinter as tk
 from typing import TYPE_CHECKING, Optional
 
+from .achievements import ACHIEVEMENT_REWARD_AFFECTION, evaluate_achievements, evaluate_fishing_codex
 from .behavior import affection_level, affection_level_name
-from .config import ACCESSORIES, APP_ICON, AUTOPLAY_LEVEL_CHOICES, PET_SCALE_CHOICES
+from .config import (
+    ACCESSORIES,
+    APP_ICON,
+    AUTOPLAY_LEVEL_CHOICES,
+    HOTKEY_HINT,
+    PET_SCALE_CHOICES,
+)
 from .win32_platform import IS_WINDOWS, get_autostart_enabled, set_autostart_enabled
 
 if TYPE_CHECKING:
@@ -14,7 +21,7 @@ if TYPE_CHECKING:
 
 
 class SettingsPanel:
-    """分组卡片式设置与快捷互动面板，支持实时修改偏好、猫体缩放、番茄钟与开机自启。"""
+    """分组卡片式设置与快捷互动面板，支持实时修改偏好、猫体缩放、番茄钟、成就图鉴与开机自启。"""
 
     def __init__(self, app: "PetApp") -> None:
         self.app = app
@@ -22,8 +29,16 @@ class SettingsPanel:
         self._vars: dict[str, tk.Variable] = {}
         self._stats_label: Optional[tk.Label] = None
         self._aff_label: Optional[tk.Label] = None
+        self._ach_summary_label: Optional[tk.Label] = None
         self._pomo_label: Optional[tk.Label] = None
         self._acc_buttons: dict[str, tk.Button] = {}
+        self._active_tab: str = "main"
+        self._tab_buttons: dict[str, tk.Button] = {}
+        self._tab_frames: dict[str, tk.Frame] = {}
+        self._codex_header: Optional[tk.Label] = None
+        self._codex_widgets: dict[str, tuple[tk.Frame, tk.Label, tk.Label, tk.Label]] = {}
+        self._ach_header: Optional[tk.Label] = None
+        self._ach_widgets: dict[str, tuple[tk.Frame, tk.Label, tk.Label, tk.Label]] = {}
 
     def open(self) -> None:
         if self.win is not None:
@@ -45,6 +60,22 @@ class SettingsPanel:
             except Exception:
                 pass
             self.win = None
+
+    def _switch_tab(self, tab_key: str) -> None:
+        if tab_key not in self._tab_frames:
+            return
+        self._active_tab = tab_key
+        for k, frame in self._tab_frames.items():
+            if k == tab_key:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+        for k, btn in self._tab_buttons.items():
+            if k == tab_key:
+                btn.configure(bg="#3B82F6", fg="#FFFFFF")
+            else:
+                btn.configure(bg="#E5E7EB", fg="#22242A")
+        self.refresh()
 
     def _build(self) -> None:
         bg = "#F5F6F8"
@@ -70,21 +101,55 @@ class SettingsPanel:
         outer = tk.Frame(win, bg=bg, padx=14, pady=12)
         outer.pack(fill="both", expand=True)
 
-        def make_card(title: str) -> tk.Frame:
-            box = tk.Frame(outer, bg=card_bg, highlightbackground="#E4E7EE", highlightthickness=1, padx=12, pady=9)
-            box.pack(fill="x", pady=(0, 9))
-            tk.Label(box, text=title, bg=card_bg, fg=fg, font=(font_family, 10, "bold")).pack(anchor="w", pady=(0, 6))
+        # 顶部标签切换栏
+        tab_bar = tk.Frame(outer, bg=bg)
+        tab_bar.pack(fill="x", pady=(0, 9))
+        self._tab_buttons = {}
+        for tkey, tlabel in (("main", "⚙ 控制与设置"), ("achievements", "🏆 成就与图鉴")):
+            btn = tk.Button(
+                tab_bar,
+                text=tlabel,
+                command=lambda k=tkey: self._switch_tab(k),
+                bg=accent if tkey == "main" else "#E5E7EB",
+                fg="#FFFFFF" if tkey == "main" else fg,
+                relief="flat",
+                padx=12,
+                pady=4,
+                font=(font_family, 9, "bold"),
+                cursor="hand2",
+            )
+            btn.pack(side="left", padx=(0, 6))
+            self._tab_buttons[tkey] = btn
+
+        content_holder = tk.Frame(outer, bg=bg)
+        content_holder.pack(fill="both", expand=True)
+
+        tab_main = tk.Frame(content_holder, bg=bg)
+        tab_ach = tk.Frame(content_holder, bg=bg)
+        self._tab_frames = {"main": tab_main, "achievements": tab_ach}
+        tab_main.pack(fill="both", expand=True)
+        self._active_tab = "main"
+
+        def make_card(parent: tk.Frame, title: str) -> tk.Frame:
+            box = tk.Frame(parent, bg=card_bg, highlightbackground="#E4E7EE", highlightthickness=1, padx=12, pady=8)
+            box.pack(fill="x", pady=(0, 8))
+            tk.Label(box, text=title, bg=card_bg, fg=fg, font=(font_family, 10, "bold")).pack(anchor="w", pady=(0, 5))
             return box
 
+        # ==================== Tab 1: 控制与设置 ====================
         # 1. 成长档案
-        c_stats = make_card("🐱 成长档案")
-        self._aff_label = tk.Label(c_stats, text="", bg=card_bg, fg=accent, font=(font_family, 9, "bold"))
-        self._aff_label.pack(anchor="w")
+        c_stats = make_card(tab_main, "🐱 成长档案")
+        top_stat_row = tk.Frame(c_stats, bg=card_bg)
+        top_stat_row.pack(fill="x")
+        self._aff_label = tk.Label(top_stat_row, text="", bg=card_bg, fg=accent, font=(font_family, 9, "bold"))
+        self._aff_label.pack(side="left")
+        self._ach_summary_label = tk.Label(top_stat_row, text="", bg=card_bg, fg="#D97706", font=(font_family, 9, "bold"))
+        self._ach_summary_label.pack(side="right")
         self._stats_label = tk.Label(c_stats, text="", bg=card_bg, fg=muted, font=(font_family, 9), justify="left")
         self._stats_label.pack(anchor="w", pady=(2, 0))
 
         # 2. 快捷互动 & 喂食
-        c_play = make_card("🎮 快捷互动与喂食")
+        c_play = make_card(tab_main, "🎮 快捷互动与喂食")
         row1 = tk.Frame(c_play, bg=card_bg)
         row1.pack(fill="x", pady=(0, 5))
         for text, cmd in (
@@ -124,7 +189,7 @@ class SettingsPanel:
             ).pack(side="left", padx=(0, 6))
 
         # 3. 番茄钟
-        c_pomo = make_card("🍅 番茄钟")
+        c_pomo = make_card(tab_main, "🍅 番茄钟")
         self._pomo_label = tk.Label(c_pomo, text="", bg=card_bg, fg=muted, font=(font_family, 9))
         self._pomo_label.pack(anchor="w", pady=(0, 5))
 
@@ -158,13 +223,12 @@ class SettingsPanel:
                 padx=7, pady=3, font=(font_family, 9), cursor="hand2"
             ).pack(side="left", padx=(0, 5))
 
-
         # 3.5 头饰换装（好感度解锁）
-        c_acc = make_card("🎀 头饰换装（好感度解锁）")
+        c_acc = make_card(tab_main, "🎀 头饰换装（好感度解锁）")
         acc_grid = tk.Frame(c_acc, bg=card_bg)
         acc_grid.pack(fill="x")
         self._acc_buttons = {}
-        for idx, (key, label, req) in enumerate(ACCESSORIES):
+        for idx, (key, label, _req) in enumerate(ACCESSORIES):
             btn = tk.Button(
                 acc_grid,
                 text=label,
@@ -176,9 +240,9 @@ class SettingsPanel:
             self._acc_buttons[key] = btn
 
         # 4. 外观与开关设置
-        c_cfg = make_card("⚙ 外观与行为设置")
+        c_cfg = make_card(tab_main, "⚙ 外观与行为设置")
         size_row = tk.Frame(c_cfg, bg=card_bg)
-        size_row.pack(fill="x", pady=(0, 6))
+        size_row.pack(fill="x", pady=(0, 5))
         tk.Label(size_row, text="猫体大小：", bg=card_bg, fg=muted, font=(font_family, 9)).pack(side="left")
         scale_var = tk.DoubleVar(value=float(self.app.prefs.get("pet_scale", 1.0)))
         self._vars["pet_scale"] = scale_var
@@ -189,9 +253,8 @@ class SettingsPanel:
                 bg=card_bg, fg=fg, activebackground=card_bg, font=(font_family, 9)
             ).pack(side="left", padx=(0, 8))
 
-
         auto_row = tk.Frame(c_cfg, bg=card_bg)
-        auto_row.pack(fill="x", pady=(0, 6))
+        auto_row.pack(fill="x", pady=(0, 5))
         tk.Label(auto_row, text="自主玩耍：", bg=card_bg, fg=muted, font=(font_family, 9)).pack(side="left")
         ap_var = tk.StringVar(value=str(self.app.prefs.get("autoplay_level", "normal")))
         self._vars["autoplay_level"] = ap_var
@@ -207,6 +270,8 @@ class SettingsPanel:
             ("dnd", "勿扰模式"),
             ("mischief", "调皮整活"),
             ("mouse_auto_respawn", "抓完老鼠自动续放"),
+            ("auto_hide_fullscreen", "全屏应用时自动隐藏"),
+            ("global_hotkeys", "启用全局快捷键"),
             ("show_strip", "显示底部状态带"),
             ("show_step_text", "显示步骤文字"),
             ("show_progress_bar", "显示进度条"),
@@ -235,22 +300,81 @@ class SettingsPanel:
             bg=card_bg, fg=fg, activebackground=card_bg, font=(font_family, 9), anchor="w",
             state="normal" if IS_WINDOWS else "disabled",
         )
-        auto_cb.pack(anchor="w", pady=(4, 0))
+        auto_cb.pack(anchor="w", pady=(3, 0))
+
+        tk.Label(
+            c_cfg,
+            text=f"快捷键：{HOTKEY_HINT}",
+            bg=card_bg,
+            fg=muted,
+            font=(font_family, 8),
+        ).pack(anchor="w", pady=(2, 0))
+
+        # ==================== Tab 2: 成就与垂钓图鉴 ====================
+        c_codex = make_card(tab_ach, "🎣 垂钓战利品图鉴")
+        self._codex_header = tk.Label(c_codex, text="", bg=card_bg, fg=accent, font=(font_family, 9, "bold"))
+        self._codex_header.pack(anchor="w", pady=(0, 5))
+        codex_grid = tk.Frame(c_codex, bg=card_bg)
+        codex_grid.pack(fill="x")
+        codex_grid.columnconfigure(0, weight=1)
+        codex_grid.columnconfigure(1, weight=1)
+        self._codex_widgets = {}
+        for idx, item in enumerate(evaluate_fishing_codex(self.app.stats)):
+            cell = tk.Frame(
+                codex_grid, bg="#F9FAFB", highlightbackground="#E5E7EB", highlightthickness=1, padx=8, pady=6
+            )
+            cell.grid(row=idx // 2, column=idx % 2, sticky="nsew", padx=(0, 6 if idx % 2 == 0 else 0), pady=(0, 6))
+            top = tk.Frame(cell, bg="#F9FAFB")
+            top.pack(fill="x")
+            title_lbl = tk.Label(top, text="", bg="#F9FAFB", fg=fg, font=(font_family, 9, "bold"), anchor="w")
+            title_lbl.pack(side="left")
+            cnt_lbl = tk.Label(top, text="", bg="#F9FAFB", fg=muted, font=(font_family, 8, "bold"), anchor="e")
+            cnt_lbl.pack(side="right")
+            desc_lbl = tk.Label(cell, text=item["desc"], bg="#F9FAFB", fg=muted, font=(font_family, 8), anchor="w")
+            desc_lbl.pack(anchor="w", pady=(2, 0))
+            self._codex_widgets[item["key"]] = (cell, title_lbl, cnt_lbl, desc_lbl)
+
+        c_ach = make_card(tab_ach, f"🏆 成就徽章（每解锁 1 项 +{ACHIEVEMENT_REWARD_AFFECTION} 好感）")
+        self._ach_header = tk.Label(c_ach, text="", bg=card_bg, fg=accent, font=(font_family, 9, "bold"))
+        self._ach_header.pack(anchor="w", pady=(0, 5))
+        ach_grid = tk.Frame(c_ach, bg=card_bg)
+        ach_grid.pack(fill="x")
+        ach_grid.columnconfigure(0, weight=1)
+        ach_grid.columnconfigure(1, weight=1)
+        self._ach_widgets = {}
+        for idx, item in enumerate(evaluate_achievements(self.app.stats)):
+            cell = tk.Frame(
+                ach_grid, bg="#F9FAFB", highlightbackground="#E5E7EB", highlightthickness=1, padx=8, pady=5
+            )
+            cell.grid(row=idx // 2, column=idx % 2, sticky="nsew", padx=(0, 6 if idx % 2 == 0 else 0), pady=(0, 5))
+            top = tk.Frame(cell, bg="#F9FAFB")
+            top.pack(fill="x")
+            title_lbl = tk.Label(top, text="", bg="#F9FAFB", fg=fg, font=(font_family, 9, "bold"), anchor="w")
+            title_lbl.pack(side="left")
+            prog_lbl = tk.Label(top, text="", bg="#F9FAFB", fg=muted, font=(font_family, 8, "bold"), anchor="e")
+            prog_lbl.pack(side="right")
+            desc_lbl = tk.Label(cell, text=item["desc"], bg="#F9FAFB", fg=muted, font=(font_family, 8), anchor="w")
+            desc_lbl.pack(anchor="w", pady=(1, 0))
+            self._ach_widgets[item["id"]] = (cell, title_lbl, prog_lbl, desc_lbl)
 
         # 底部操作行
         footer = tk.Frame(outer, bg=bg)
-        footer.pack(fill="x")
+        footer.pack(fill="x", pady=(2, 0))
         tk.Button(
             footer, text="重置位置", command=self.app._reset_position,
-            bg="#E5E7EB", fg=fg, relief="flat", padx=10, pady=4, font=(font_family, 9)
+            bg="#E5E7EB", fg=fg, relief="flat", padx=10, pady=4, font=(font_family, 9), cursor="hand2"
         ).pack(side="left")
         tk.Button(
             footer, text="叫醒小黑", command=self.app._wake_up,
-            bg="#E5E7EB", fg=fg, relief="flat", padx=10, pady=4, font=(font_family, 9)
+            bg="#E5E7EB", fg=fg, relief="flat", padx=10, pady=4, font=(font_family, 9), cursor="hand2"
+        ).pack(side="left", padx=(6, 0))
+        tk.Button(
+            footer, text="隐藏/显示", command=self.app._toggle_hide,
+            bg="#E5E7EB", fg=fg, relief="flat", padx=10, pady=4, font=(font_family, 9), cursor="hand2"
         ).pack(side="left", padx=(6, 0))
         tk.Button(
             footer, text="关闭面板", command=self.close,
-            bg=accent, fg="#FFFFFF", relief="flat", padx=12, pady=4, font=(font_family, 9)
+            bg=accent, fg="#FFFFFF", relief="flat", padx=12, pady=4, font=(font_family, 9), cursor="hand2"
         ).pack(side="right")
 
         self.refresh()
@@ -276,8 +400,15 @@ class SettingsPanel:
         aff = self.app.affection
         lvl = affection_level(aff)
         lvl_name = affection_level_name(aff)
+        achs = evaluate_achievements(self.app.stats)
+        codex = evaluate_fishing_codex(self.app.stats)
+        ach_done = sum(1 for a in achs if a["unlocked"])
+        codex_done = sum(1 for c in codex if c["collected"])
+
         if self._aff_label is not None:
             self._aff_label.configure(text=f"好感度：{aff}（Lv.{lvl} {lvl_name}）")
+        if self._ach_summary_label is not None:
+            self._ach_summary_label.configure(text=f"🏆 {ach_done}/{len(achs)} · 🎣 {codex_done}/{len(codex)}")
         if self._stats_label is not None:
             st = self.app.stats
             self._stats_label.configure(
@@ -299,7 +430,6 @@ class SettingsPanel:
                 status = f"{'专注中' if mode == 'focus' else '休息中'}"
             self._pomo_label.configure(text=f"当前状态：{status}（设定 {f_min}分专注 / {b_min}分休息）")
 
-
         cur_acc = str(self.app.prefs.get("accessory", "none"))
         for key, label, req in ACCESSORIES:
             btn = self._acc_buttons.get(key)
@@ -312,6 +442,60 @@ class SettingsPanel:
                 btn.configure(text=f"✓ {label}", bg="#DBEAFE", fg="#1D4ED8")
             else:
                 btn.configure(text=label, bg="#F3F4F6", fg="#22242A")
+
+        # 刷新垂钓图鉴
+        if self._codex_header is not None:
+            self._codex_header.configure(text=f"已收集 {codex_done} / {len(codex)} 种")
+        for item in codex:
+            widgets = self._codex_widgets.get(item["key"])
+            if widgets is None:
+                continue
+            cell, title_lbl, cnt_lbl, desc_lbl = widgets
+            collected = item["collected"]
+            cell_bg = "#FFFBEB" if (collected and item["key"] == "koi") else ("#EFF6FF" if collected else "#F9FAFB")
+            border = "#F59E0B" if (collected and item["key"] == "koi") else ("#93C5FD" if collected else "#E5E7EB")
+            cell.configure(bg=cell_bg, highlightbackground=border)
+            title_lbl.master.configure(bg=cell_bg)
+            title_lbl.configure(
+                text=f"{item['icon']} {item['name']} · {item['rarity']}" if collected else f"🔒 ??? · {item['rarity']}",
+                bg=cell_bg,
+                fg="#1F2937" if collected else "#9CA3AF",
+            )
+            cnt_lbl.configure(
+                text=f"×{item['count']}" if collected else "未收集",
+                bg=cell_bg,
+                fg="#2563EB" if collected else "#9CA3AF",
+            )
+            desc_lbl.configure(
+                text=item["desc"] if collected else "去桌面钓鱼试试运气吧~",
+                bg=cell_bg,
+                fg="#4B5563" if collected else "#9CA3AF",
+            )
+
+        # 刷新成就列表
+        if self._ach_header is not None:
+            self._ach_header.configure(text=f"已解锁 {ach_done} / {len(achs)} 项")
+        for item in achs:
+            widgets = self._ach_widgets.get(item["id"])
+            if widgets is None:
+                continue
+            cell, title_lbl, prog_lbl, desc_lbl = widgets
+            unlocked = item["unlocked"]
+            cell_bg = "#ECFDF5" if unlocked else "#F9FAFB"
+            border = "#6EE7B7" if unlocked else "#E5E7EB"
+            cell.configure(bg=cell_bg, highlightbackground=border)
+            title_lbl.master.configure(bg=cell_bg)
+            title_lbl.configure(
+                text=f"{item['icon']} {item['title']}" if unlocked else f"🔒 {item['title']}",
+                bg=cell_bg,
+                fg="#065F46" if unlocked else "#6B7280",
+            )
+            prog_lbl.configure(
+                text="✓ 已解锁" if unlocked else f"{item['current']}/{item['target']}",
+                bg=cell_bg,
+                fg="#059669" if unlocked else "#9CA3AF",
+            )
+            desc_lbl.configure(bg=cell_bg, fg="#374151" if unlocked else "#9CA3AF")
 
         for k, var in self._vars.items():
             if k == "autostart":

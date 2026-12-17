@@ -1254,6 +1254,247 @@ class TestP0FixesAndMischief(unittest.TestCase):
         self.assertEqual(st, "done")
         self.assertIn("搞定", msg)
 
+    def test_clickable_bubble_storage_renderer_and_execution(self) -> None:
+        """可点击气泡：status.json action 读写、renderer 角标差异、点击执行 copy/focus/open。"""
+        from xiaohei.app import PetApp
+        from xiaohei.renderer import composite_frame, load_idle_frames
+
+        # 1. storage action 持久化与校验
+        self.storage.write_status(
+            "failed",
+            "构建失败",
+            step="点击气泡查看日志",
+            action={"type": "copy", "target": "ERR_42", "label": "复制错误"},
+        )
+        act = self.storage.read_status_action()
+        self.assertEqual(act, {"type": "copy", "target": "ERR_42", "label": "复制错误"})
+
+        # 非法 action 类型应返回 None
+        self.storage.write_status("done", "完成", action={"type": "evil", "target": "rm -rf"})
+        self.assertIsNone(self.storage.read_status_action())
+
+        # 2. renderer 可点击气泡渲染与普通气泡存在可见像素差异（蓝色角标与边框）
+        frames = load_idle_frames()
+        normal_img = composite_frame(cat=frames[0], state="idle", t=0.0, say_text="构建失败", say_clickable=False)
+        click_img = composite_frame(cat=frames[0], state="idle", t=0.0, say_text="构建失败", say_clickable=True)
+        self.assertEqual(click_img.size, (self.config.WIN_W, self.config.WIN_H))
+        self.assertNotEqual(normal_img.tobytes(), click_img.tobytes())
+
+        # 3. PetApp._poll_status 绑定 _say_action，on_release 命中气泡区域执行动作而非摸头
+        class _DummyRoot:
+            def __init__(self) -> None:
+                self.copied: list[str] = []
+                self.titles: list[str] = []
+
+            def title(self, t: str) -> None:
+                self.titles.append(t)
+
+            def after(self, _ms: int, _cb) -> None:
+                pass
+
+            def winfo_x(self) -> int:
+                return 100
+
+            def winfo_y(self) -> int:
+                return 100
+
+            def clipboard_clear(self) -> None:
+                self.copied.clear()
+
+            def clipboard_append(self, text: str) -> None:
+                self.copied.append(text)
+
+            def update(self) -> None:
+                pass
+
+        app = object.__new__(PetApp)
+        app._boot = False
+        app.state = "idle"
+        app.last_state = "idle"
+        app.msg = ""
+        app.step = ""
+        app.progress = None
+        app.status_action = None
+        app._say_action = None
+        app.say_text = ""
+        app.say_until = 0.0
+        app.prefs = dict(self.config.DEFAULT_PREFS)
+        app.root = _DummyRoot()
+        app.sound = type("S", (), {"play": lambda _s, _k: True, "play_done_chime": lambda _s: True})()
+        app.last_interact = 0.0
+        app.last_agent_write = 0.0
+        app.auto_mode = True
+        app.phys_w = 220
+        app.phys_h = 220
+        app.phys_state = "ground"
+        app.box_active = False
+        app.facing = 1
+        app.squish_started_at = 0.0
+        app._drag = {"moved": False, "speed": 0.0, "last_t": None}
+        patted: list[str] = []
+        app._pat = lambda zone="head": patted.append(zone)
+
+        self.storage.write_status(
+            "failed",
+            "单测失败",
+            action={"type": "copy", "target": "AssertionError: boom", "label": "报错"},
+        )
+        app._poll_status()
+        self.assertEqual(app.say_text, "单测失败")
+        self.assertEqual(app._say_action["type"], "copy")
+
+        # 点击气泡区域（y=30 -> ry=30/220 < 0.40）应执行复制动作，不触发摸头
+        click_evt = types.SimpleNamespace(x=110, y=30)
+        app.on_release(click_evt)
+        self.assertEqual(patted, [])
+        self.assertEqual(app.root.copied, ["AssertionError: boom"])
+        self.assertIsNone(app._say_action)
+        self.assertIn("已复制", app.say_text)
+
+    def test_fullscreen_autohide_boss_key_and_hotkeys(self) -> None:
+        """全屏自动避让、老板键隐藏/显示与全局快捷键开关回归。"""
+        from xiaohei.app import PetApp
+
+        self.assertTrue(self.config.DEFAULT_PREFS["auto_hide_fullscreen"])
+        self.assertTrue(self.config.DEFAULT_PREFS["global_hotkeys"])
+        self.assertIn("Ctrl+Alt+H", self.config.HOTKEY_HINT)
+
+        class _DummyRoot:
+            def __init__(self) -> None:
+                self.hidden = False
+                self.topmost_calls = 0
+
+            def withdraw(self) -> None:
+                self.hidden = True
+
+            def deiconify(self) -> None:
+                self.hidden = False
+
+            def attributes(self, key: str, val) -> None:
+                if key == "-topmost" and val:
+                    self.topmost_calls += 1
+
+            def after(self, _ms: int, _cb) -> None:
+                pass
+
+        app = object.__new__(PetApp)
+        app.root = _DummyRoot()
+        app.prefs = dict(self.config.DEFAULT_PREFS)
+        app._manual_hidden = False
+        app._fullscreen_hidden = False
+        app._window_hidden = False
+        app._fullscreen_check_at = 0.0
+        app._last_render_key = ("dummy",)
+        app.say_text = ""
+        app.say_until = 0.0
+        app._say_action = None
+        app.hotkey_manager = None
+
+        # 1. 全屏检测触发自动隐藏
+        with patch.object(self.app_mod, "is_foreground_fullscreen", return_value=True):
+            app._check_fullscreen_hide(now=10.0)
+        self.assertTrue(app._fullscreen_hidden)
+        self.assertTrue(app._window_hidden)
+        self.assertTrue(app.root.hidden)
+
+        # 退出全屏后自动恢复
+        with patch.object(self.app_mod, "is_foreground_fullscreen", return_value=False):
+            app._check_fullscreen_hide(now=12.0)
+        self.assertFalse(app._fullscreen_hidden)
+        self.assertFalse(app._window_hidden)
+        self.assertFalse(app.root.hidden)
+
+        # 2. 老板键手动隐藏后，即使退出全屏也保持隐藏，再次按键才恢复
+        app._toggle_hide()
+        self.assertTrue(app._manual_hidden)
+        self.assertTrue(app.root.hidden)
+        with patch.object(self.app_mod, "is_foreground_fullscreen", return_value=False):
+            app._check_fullscreen_hide(now=15.0)
+        self.assertTrue(app.root.hidden)
+
+        app._toggle_hide()
+        self.assertFalse(app._manual_hidden)
+        self.assertFalse(app.root.hidden)
+        self.assertIn("回来", app.say_text)
+
+        # 3. 关闭 auto_hide_fullscreen 偏好时应立即解除全屏隐藏
+        app._fullscreen_hidden = True
+        app._apply_visibility()
+        self.assertTrue(app.root.hidden)
+        app._set_pref_value("auto_hide_fullscreen", False)
+        self.assertFalse(app._fullscreen_hidden)
+        self.assertFalse(app.root.hidden)
+
+    def test_achievements_and_fishing_codex(self) -> None:
+        """成就系统、垂钓图鉴统计、奖励好感与重复检测幂等性测试。"""
+        from xiaohei.achievements import (
+            ACHIEVEMENT_DEFS,
+            ACHIEVEMENT_REWARD_AFFECTION,
+            FISHING_CODEX_ITEMS,
+            check_new_achievements,
+            evaluate_achievements,
+            evaluate_fishing_codex,
+        )
+        from xiaohei.app import PetApp
+
+        self.assertEqual(len(FISHING_CODEX_ITEMS), 4)
+        self.assertEqual(len(ACHIEVEMENT_DEFS), 10)
+
+        # 1. 初始状态全部未解锁
+        stats = self.storage.read_stats()
+        self.assertTrue(all(not a["unlocked"] for a in evaluate_achievements(stats)))
+        self.assertTrue(all(not c["collected"] for c in evaluate_fishing_codex(stats)))
+
+        # 2. 达成初次撸猫 + 锦鲤附体
+        stats["total_pats"] = 1
+        stats["catches_koi"] = 1
+        newly = check_new_achievements(stats)
+        newly_ids = {item["id"] for item in newly}
+        self.assertEqual(newly_ids, {"first_pat", "first_koi"})
+        # 幂等：再次检测不再重复解锁
+        self.assertEqual(check_new_achievements(stats), [])
+
+        # 3. 集齐 4 种垂钓战利品解锁全图鉴钓王
+        stats["catches_fish"] = 2
+        stats["catches_slipper"] = 1
+        stats["catches_can"] = 1
+        codex = evaluate_fishing_codex(stats)
+        self.assertTrue(all(c["collected"] for c in codex))
+        newly2 = check_new_achievements(stats)
+        self.assertEqual([item["id"] for item in newly2], ["fishing_collector"])
+
+        # 4. PetApp._check_achievements 发放好感奖励并支持级联解锁 best_friend
+        app = object.__new__(PetApp)
+        app.stats = self.storage.read_stats()
+        app.stats["total_pats"] = 1
+        app.stats["affection"] = 96
+        app.affection = 96
+        app.sparkles = []
+        app.hearts = []
+        app.say_text = ""
+        app.say_until = 0.0
+        app._say_action = None
+        app.sound = type("S", (), {"play": lambda _s, _k: True, "play_done_chime": lambda _s: True})()
+
+        unlocked = app._check_achievements(save=True)
+        unlocked_ids = {item["id"] for item in unlocked}
+        self.assertEqual(unlocked_ids, {"first_pat", "best_friend"})
+        self.assertEqual(app.affection, 96 + 2 * ACHIEVEMENT_REWARD_AFFECTION)
+        self.assertIn("成就", app.say_text)
+
+        # 5. 验证 settings_ui.py 已接入新偏好开关与成就图鉴模块
+        with open(os.path.join(self.config.BASE_DIR, "xiaohei", "settings_ui.py"), "r", encoding="utf-8") as f:
+            ui_src = f.read()
+        for token in (
+            "auto_hide_fullscreen",
+            "global_hotkeys",
+            "HOTKEY_HINT",
+            "evaluate_achievements",
+            "evaluate_fishing_codex",
+            "_toggle_hide",
+        ):
+            self.assertIn(token, ui_src)
+
 
 if __name__ == "__main__":
     unittest.main()

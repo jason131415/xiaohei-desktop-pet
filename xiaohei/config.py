@@ -56,7 +56,11 @@ DEFAULT_PREFS = {
     "pomodoro_break_min": 5,
     "accessory": "none",
     "autoplay_level": "normal",  # 自主玩耍频率：off / normal / lively
+    "auto_hide_fullscreen": True,  # 前台全屏应用（游戏/视频/演示）时自动隐藏避让
+    "global_hotkeys": True,      # 全局快捷键（Ctrl+Alt+H/D/P）
 }
+
+HOTKEY_HINT = "Ctrl+Alt+H 隐藏/显示 · Ctrl+Alt+D 勿扰 · Ctrl+Alt+P 番茄钟"
 
 PET_SCALE_CHOICES = (
     ("小 (0.8x)", 0.8),
@@ -79,6 +83,11 @@ DEFAULT_STATS = {
     "yarn_rally_max": 0,
     "laser_catches": 0,
     "fish_caught": 0,
+    "catches_fish": 0,
+    "catches_koi": 0,
+    "catches_slipper": 0,
+    "catches_can": 0,
+    "unlocked_achievements": "",
 }
 
 # ---------- 渲染常量（30 FPS 丝滑程序化骨骼渲染）----------

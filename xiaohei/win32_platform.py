@@ -753,7 +753,8 @@ class SystemTrayIcon:
                     return
                 items = [
                     (101, "⚙ 打开设置面板"),
-                    (102, "切换勿扰模式"),
+                    (106, "隐藏 / 显示小黑 (Ctrl+Alt+H)"),
+                    (102, "切换勿扰模式 (Ctrl+Alt+D)"),
                     (103, "切换音效"),
                     (104, "重置小黑位置"),
                     (0, None),
@@ -773,6 +774,7 @@ class SystemTrayIcon:
                 u.DestroyMenu(hmenu)
                 mapping = {
                     101: "open_settings",
+                    106: "toggle_hide",
                     102: "toggle_dnd",
                     103: "toggle_sound",
                     104: "reset_position",
@@ -883,6 +885,12 @@ def is_foreground_fullscreen() -> bool:
         cls = buf.value
         if cls in ("Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"):
             return False
+        length = u.GetWindowTextLengthW(hwnd)
+        if length > 0:
+            tbuf = ctypes.create_unicode_buffer(length + 1)
+            u.GetWindowTextW(hwnd, tbuf, length + 1)
+            if "小黑" in tbuf.value:
+                return False
         rect = wintypes.RECT()
         if not u.GetWindowRect(hwnd, ctypes.byref(rect)):
             return False
@@ -898,3 +906,127 @@ def is_foreground_fullscreen() -> bool:
         )
     except Exception:
         return False
+
+
+def focus_window_by_title(title_substr: str) -> bool:
+    """按标题关键字（不区分大小写）将匹配的可见窗口置前。"""
+    if not IS_WINDOWS or not title_substr:
+        return False
+    needle = title_substr.strip().lower()
+    if not needle:
+        return False
+    try:
+        u = ctypes.windll.user32
+        found: list[int] = []
+        cb_type = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd, _lparam):
+            if not u.IsWindowVisible(hwnd):
+                return True
+            length = u.GetWindowTextLengthW(hwnd)
+            if length <= 0:
+                return True
+            buf = ctypes.create_unicode_buffer(length + 1)
+            u.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value
+            if "小黑" in title:
+                return True
+            if needle in title.lower():
+                found.append(int(hwnd))
+                return False
+            return True
+
+        u.EnumWindows(cb_type(_cb), 0)
+        if not found:
+            return False
+        target_hwnd = found[0]
+        if u.IsIconic(target_hwnd):
+            u.ShowWindow(target_hwnd, 9)  # SW_RESTORE
+        u.SetForegroundWindow(target_hwnd)
+        return True
+    except Exception:
+        return False
+
+
+class GlobalHotkeyManager:
+    """零依赖 Windows 全局快捷键管理器（RegisterHotKey + 独立消息线程）。
+
+    默认快捷键：
+    - Ctrl+Alt+H : toggle_hide（老板键：隐藏/显示小黑）
+    - Ctrl+Alt+D : toggle_dnd（切换勿扰模式）
+    - Ctrl+Alt+P : toggle_pomodoro（启停/暂停番茄钟）
+    """
+
+    MOD_ALT = 0x0001
+    MOD_CONTROL = 0x0002
+    MOD_NOREPEAT = 0x4000
+    WM_HOTKEY = 0x0312
+    WM_QUIT = 0x0012
+
+    DEFAULT_BINDINGS = (
+        (1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x48, "toggle_hide"),
+        (2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x44, "toggle_dnd"),
+        (3, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x50, "toggle_pomodoro"),
+    )
+
+    def __init__(self, callbacks: dict) -> None:
+        self._callbacks = callbacks
+        self._thread = None
+        self._thread_id = 0
+        self._running = False
+
+    def start(self) -> bool:
+        if not IS_WINDOWS or self._running:
+            return False
+        import threading
+        self._running = True
+        self._thread = threading.Thread(target=self._run_loop, daemon=True)
+        self._thread.start()
+        return True
+
+    def _run_loop(self) -> None:
+        registered: list[int] = []
+        try:
+            u = ctypes.windll.user32
+            k = ctypes.windll.kernel32
+            self._thread_id = int(k.GetCurrentThreadId())
+            u.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
+            u.RegisterHotKey.restype = wintypes.BOOL
+            u.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+            u.UnregisterHotKey.restype = wintypes.BOOL
+
+            id_to_action: dict[int, str] = {}
+            for hk_id, mods, vk, action in self.DEFAULT_BINDINGS:
+                if u.RegisterHotKey(None, hk_id, mods, vk):
+                    registered.append(hk_id)
+                    id_to_action[hk_id] = action
+
+            msg = wintypes.MSG()
+            while self._running and u.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:
+                if msg.message == self.WM_HOTKEY:
+                    action = id_to_action.get(int(msg.wParam))
+                    cb = self._callbacks.get(action) if action else None
+                    if cb is not None:
+                        try:
+                            cb()
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+        finally:
+            try:
+                u = ctypes.windll.user32
+                for hk_id in registered:
+                    u.UnregisterHotKey(None, hk_id)
+            except Exception:
+                pass
+            self._thread_id = 0
+            self._running = False
+
+    def dispose(self) -> None:
+        self._running = False
+        if IS_WINDOWS and self._thread_id:
+            try:
+                ctypes.windll.user32.PostThreadMessageW(self._thread_id, self.WM_QUIT, 0, 0)
+            except Exception:
+                pass

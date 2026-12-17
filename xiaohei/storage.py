@@ -36,6 +36,7 @@ def write_status(
     msg: str = "",
     step: str = "",
     progress: Optional[dict] = None,
+    action: Optional[dict] = None,
 ) -> None:
     payload = {
         "state": state,
@@ -44,6 +45,12 @@ def write_status(
         "progress": progress,
         "updated": time.time(),
     }
+    if isinstance(action, dict) and action.get("type") and action.get("target"):
+        payload["action"] = {
+            "type": str(action["type"]),
+            "target": str(action["target"]),
+            "label": str(action.get("label", "") or ""),
+        }
     _atomic_write_json(STATUS_JSON, payload)
 
 
@@ -62,6 +69,26 @@ def read_status() -> Tuple[str, str, str, Optional[dict]]:
         )
     except Exception:
         return "idle", "", "", None
+
+
+def read_status_action() -> Optional[dict]:
+    """读取 status.json 中可选的气泡点击动作（open / focus / copy）。"""
+    try:
+        with open(STATUS_JSON, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        act = d.get("action")
+        if isinstance(act, dict):
+            atype = str(act.get("type", "")).strip().lower()
+            target = str(act.get("target", "")).strip()
+            if atype in ("open", "focus", "copy") and target:
+                return {
+                    "type": atype,
+                    "target": target,
+                    "label": str(act.get("label", "") or "").strip(),
+                }
+    except Exception:
+        pass
+    return None
 
 
 def _sanitize_prefs(raw: dict) -> dict:

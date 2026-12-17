@@ -7,10 +7,12 @@ import random
 import sys
 import time
 import tkinter as tk
+import webbrowser
 from typing import Optional
 
 from PIL import Image, ImageTk
 
+from .achievements import ACHIEVEMENT_REWARD_AFFECTION, check_new_achievements
 from .audio import SoundManager
 from .behavior import BehaviorEngine, affection_level, affection_level_name
 from .config import (
@@ -101,6 +103,7 @@ from .storage import (
     read_prefs,
     read_stats,
     read_status,
+    read_status_action,
     write_position,
     write_prefs,
     write_stats,
@@ -108,10 +111,12 @@ from .storage import (
 )
 from .toys import ButterflySprite, LaserDot, MouseSprite, PawPrintSprite, WandSprite, YarnBallSprite
 from .win32_platform import (
+    GlobalHotkeyManager,
     LayeredRenderer,
     SessionMonitor,
     SingleInstanceLock,
     SystemTrayIcon,
+    focus_window_by_title,
     get_foreground_window_rect,
     get_toplevel_hwnd,
     get_work_area,
@@ -136,6 +141,8 @@ class PetApp:
 
         # 外部状态与偏好（提前加载以支持自定义猫体缩放）
         self.state, self.msg, self.step, self.progress = read_status()
+        self.status_action: Optional[dict] = read_status_action()
+        self._say_action: Optional[dict] = None
         self._boot = True
         self.prefs = read_prefs()
         self.t0 = time.time()
@@ -312,6 +319,13 @@ class PetApp:
         self._last_cursor_sample = (0, 0, 0.0)
         self._user_busy_until = 0.0
 
+        # 隐藏 / 全屏避让 / 全局快捷键状态
+        self._manual_hidden = False
+        self._fullscreen_hidden = False
+        self._window_hidden = False
+        self._fullscreen_check_at = 0.0
+        self.hotkey_manager: Optional[GlobalHotkeyManager] = None
+
         self._last_render_key = None
 
         # 创建主窗口
@@ -368,11 +382,12 @@ class PetApp:
 
         self.floor_y = self._compute_floor_y()
 
-        # 独立控制面板 + Windows 系统托盘图标
+        # 独立控制面板 + Windows 系统托盘图标 + 全局快捷键
         self.settings_panel = SettingsPanel(self)
         self.tray_icon = SystemTrayIcon(
             callbacks={
                 "open_settings": lambda: self.root.after(0, self._open_settings),
+                "toggle_hide": lambda: self.root.after(0, self._toggle_hide),
                 "toggle_dnd": lambda: self.root.after(0, self._toggle_dnd),
                 "toggle_sound": lambda: self.root.after(0, self._toggle_sound),
                 "reset_position": lambda: self.root.after(0, self._reset_position),
@@ -380,6 +395,7 @@ class PetApp:
             }
         )
         self.tray_icon.start()
+        self._sync_global_hotkeys()
 
         self.root.deiconify()
         self.root.update_idletasks()
@@ -429,6 +445,167 @@ class PetApp:
         self.prefs[key] = value
         write_prefs(self.prefs)
         self._last_render_key = None
+        if key == "global_hotkeys":
+            self._sync_global_hotkeys()
+        elif key == "auto_hide_fullscreen" and not value and getattr(self, "_fullscreen_hidden", False):
+            self._fullscreen_hidden = False
+            self._apply_visibility()
+
+    # ---- 全局快捷键、老板键与全屏自动避让 ----
+    def _sync_global_hotkeys(self) -> None:
+        enabled = bool(self.prefs.get("global_hotkeys", True))
+        mgr = getattr(self, "hotkey_manager", None)
+        if enabled:
+            if mgr is None:
+                mgr = GlobalHotkeyManager(
+                    callbacks={
+                        "toggle_hide": lambda: self.root.after(0, self._toggle_hide),
+                        "toggle_dnd": lambda: self.root.after(0, self._toggle_dnd),
+                        "toggle_pomodoro": lambda: self.root.after(0, self._toggle_pomodoro_hotkey),
+                    }
+                )
+                mgr.start()
+                self.hotkey_manager = mgr
+        else:
+            if mgr is not None:
+                try:
+                    mgr.dispose()
+                except Exception:
+                    pass
+                self.hotkey_manager = None
+
+    def _apply_visibility(self) -> None:
+        should_hide = bool(
+            getattr(self, "_manual_hidden", False)
+            or getattr(self, "_fullscreen_hidden", False)
+        )
+        if should_hide == getattr(self, "_window_hidden", False):
+            return
+        self._window_hidden = should_hide
+        try:
+            if should_hide:
+                self.root.withdraw()
+            else:
+                self.root.deiconify()
+                self.root.attributes("-topmost", True)
+                self._last_render_key = None
+        except Exception:
+            pass
+
+    def _toggle_hide(self) -> None:
+        self._manual_hidden = not getattr(self, "_manual_hidden", False)
+        if not self._manual_hidden:
+            self._fullscreen_hidden = False
+            self._fullscreen_check_at = time.time() + 2.0
+        self._apply_visibility()
+        if not getattr(self, "_window_hidden", False):
+            self.say("我回来啦~", duration=2.0)
+
+    def _check_fullscreen_hide(self, now: float) -> None:
+        if now - getattr(self, "_fullscreen_check_at", 0.0) < 1.0:
+            return
+        self._fullscreen_check_at = now
+        if not bool(self.prefs.get("auto_hide_fullscreen", True)):
+            if getattr(self, "_fullscreen_hidden", False):
+                self._fullscreen_hidden = False
+                self._apply_visibility()
+            return
+        fs = is_foreground_fullscreen()
+        if fs != getattr(self, "_fullscreen_hidden", False):
+            self._fullscreen_hidden = fs
+            self._apply_visibility()
+
+    def _toggle_pomodoro_hotkey(self) -> None:
+        if self.pomodoro_mode is None:
+            self._start_pomodoro("focus")
+        else:
+            self._toggle_pomodoro_pause()
+        panel = getattr(self, "settings_panel", None)
+        if panel is not None:
+            panel.refresh()
+
+    def _execute_say_action(self) -> bool:
+        """执行气泡绑定的快捷动作（open / focus / copy）。"""
+        act = getattr(self, "_say_action", None)
+        if not isinstance(act, dict):
+            return False
+        atype = str(act.get("type", "")).strip().lower()
+        target = str(act.get("target", "")).strip()
+        label = str(act.get("label", "") or "").strip()
+        if not atype or not target:
+            return False
+        self._say_action = None
+        ok = False
+        try:
+            if atype == "open":
+                if target.startswith(("http://", "https://")):
+                    webbrowser.open(target)
+                    ok = True
+                elif os.path.exists(target) and hasattr(os, "startfile"):
+                    os.startfile(target)  # type: ignore[attr-defined]
+                    ok = True
+                else:
+                    webbrowser.open(target)
+                    ok = True
+                short = label or os.path.basename(target) or target
+                self.say(f"已打开：{short}", duration=2.4)
+            elif atype == "focus":
+                ok = focus_window_by_title(target)
+                self.say(
+                    f"已切换到「{label or target}」" if ok else f"未找到窗口：{target}",
+                    duration=2.4,
+                )
+            elif atype == "copy":
+                self.root.clipboard_clear()
+                self.root.clipboard_append(target)
+                self.root.update()
+                ok = True
+                self.say(f"已复制：{label or '内容'}", duration=2.4)
+        except Exception as exc:
+            log(f"[say_action] failed type={atype} target={target!r}: {exc!r}")
+            self.say("操作执行失败", duration=2.2)
+            return False
+        if ok:
+            if hasattr(self, "sound") and self.sound is not None:
+                self.sound.play("pat_normal")
+            if hasattr(self, "_trigger_squish"):
+                self._trigger_squish()
+        return ok
+
+    def _check_achievements(self, save: bool = True) -> list[dict]:
+        """检测新解锁成就，发放好感奖励并弹出庆祝气泡。"""
+        newly = check_new_achievements(self.stats)
+        if not newly:
+            return []
+        reward = ACHIEVEMENT_REWARD_AFFECTION * len(newly)
+        self.affection = max(0, int(getattr(self, "affection", 0)) + reward)
+        self.stats["affection"] = self.affection
+        extra = check_new_achievements(self.stats)
+        if extra:
+            newly.extend(extra)
+            self.affection = max(0, self.affection + ACHIEVEMENT_REWARD_AFFECTION * len(extra))
+            self.stats["affection"] = self.affection
+        if save:
+            write_stats(self.stats)
+        first = newly[0]
+        if len(newly) == 1:
+            msg = f"🏆 解锁成就「{first['icon']} {first['title']}」好感+{ACHIEVEMENT_REWARD_AFFECTION}!"
+        else:
+            msg = f"🏆 连解 {len(newly)} 项成就！{first['icon']}{first['title']}等"
+        if hasattr(self, "sparkles"):
+            self._spawn_sparkles(WIN_W // 2, WIN_H // 2 - 26, count=10)
+        if hasattr(self, "hearts"):
+            self._spawn_heart(WIN_W // 2, WIN_H // 2 - 24)
+        if hasattr(self, "sound") and self.sound is not None:
+            if hasattr(self.sound, "play_done_chime"):
+                self.sound.play_done_chime()
+            elif hasattr(self.sound, "play"):
+                self.sound.play("pat_happy")
+        self.say(msg, duration=4.2)
+        panel = getattr(self, "settings_panel", None)
+        if panel is not None:
+            panel.refresh()
+        return newly
 
     def _equip_accessory(self, key: str) -> bool:
         meta = {k: (label, req) for k, label, req in ACCESSORIES}
@@ -511,6 +688,10 @@ class PetApp:
 
     def _tick_body(self) -> None:
         now = time.time()
+        self._check_fullscreen_hide(now)
+        if getattr(self, "_window_hidden", False):
+            self._update_pomodoro()
+            return
         t = now - self.t0
         dt = 1.0 / ANIM_FPS
         dnd = bool(self.prefs.get("dnd", False))
@@ -707,6 +888,7 @@ class PetApp:
         # 性格：台词过期 / 心情衰减 / 自言自语 / 孤独
         if self.say_text and now > self.say_until:
             self.say_text = ""
+            self._say_action = None
         if self.mood != "normal" and now - self.mood_since > MOOD_DECAY:
             self._set_mood("normal")
         if self.state == "idle" and not dnd:
@@ -843,6 +1025,7 @@ class PetApp:
             if display_progress
             else None
         )
+        say_clickable = bool(self.say_text and getattr(self, "_say_action", None))
         render_key = (
             frame_idx,
             self.state,
@@ -850,6 +1033,7 @@ class PetApp:
             self.phys_state,
             self.pounce_state,
             self.say_text,
+            say_clickable,
             display_step,
             progress_key,
             tuple(sorted(self.prefs.items())),
@@ -902,6 +1086,7 @@ class PetApp:
             dancing=dancing_active,
             fishing_phase=fish_phase,
             fishing_catch=self.fishing_catch,
+            say_clickable=say_clickable,
         )
 
         if frame.size != (self.phys_w, self.phys_h):
@@ -987,6 +1172,7 @@ class PetApp:
     # ---- 状态轮询与会话探测 ----
     def _poll_status(self) -> None:
         st, msg, step, prog = read_status()
+        act = read_status_action()
         new_prefs = read_prefs()
         prefs_changed = new_prefs != self.prefs
         if self._boot:
@@ -995,6 +1181,8 @@ class PetApp:
             self.msg = ""
             self.step = ""
             self.progress = None
+            self.status_action = None
+            self._say_action = None
             self.last_state = "idle"
             self.root.title("小黑 · idle")
             write_status("idle", "", "", None)
@@ -1003,10 +1191,18 @@ class PetApp:
             self.root.after(300, self._poll_status)
             return
 
-        if st != self.state or msg != self.msg or step != self.step or prog != self.progress:
+        prev_action = getattr(self, "status_action", None)
+        if (
+            st != self.state
+            or msg != self.msg
+            or step != self.step
+            or prog != self.progress
+            or act != prev_action
+        ):
             prev_state = self.state
             prev_msg = self.msg
             self.state, self.msg, self.step, self.progress = st, msg, step, prog
+            self.status_action = act
             self.root.title(f"小黑 · {self.state}")
             if st == "done" and prev_state != "done":
                 self.sound.play_done_chime()
@@ -1014,19 +1210,28 @@ class PetApp:
                 self.last_interact = time.time()
             # 外部状态桥传入 msg 时同步弹出头顶气泡（忽略内部回落占位文案与重复消息）
             clean_msg = msg.strip() if isinstance(msg, str) else ""
-            if clean_msg and (clean_msg != prev_msg or st != prev_state):
+            if clean_msg and (clean_msg != prev_msg or st != prev_state or act != prev_action):
                 if not (st == "idle" and clean_msg == "待命"):
-                    self.say(clean_msg, duration=4.5)
+                    self.say(clean_msg, duration=8.0 if act else 4.5)
+                    self._say_action = act
             self.last_state = st
             self.last_agent_write = time.time()
             self.auto_mode = (st == "idle")
 
         if prefs_changed:
             old_scale = float(self.prefs.get("pet_scale", 1.0))
+            old_hotkeys = bool(self.prefs.get("global_hotkeys", True))
+            old_auto_hide = bool(self.prefs.get("auto_hide_fullscreen", True))
             self.prefs = new_prefs
             new_scale = float(self.prefs.get("pet_scale", 1.0))
             if abs(new_scale - old_scale) > 0.01:
                 self._set_pet_scale(new_scale)
+            if bool(self.prefs.get("global_hotkeys", True)) != old_hotkeys:
+                self._sync_global_hotkeys()
+            if old_auto_hide and not bool(self.prefs.get("auto_hide_fullscreen", True)):
+                if getattr(self, "_fullscreen_hidden", False):
+                    self._fullscreen_hidden = False
+                    self._apply_visibility()
         self.root.after(300, self._poll_status)
 
     def _auto_tick(self) -> None:
@@ -1057,9 +1262,10 @@ class PetApp:
         self.stats["last_seen"] = time.time()
         write_stats(self.stats)
 
-    def say(self, text: str, duration: float = SAY_DURATION) -> None:
+    def say(self, text: str, duration: float = SAY_DURATION, action: Optional[dict] = None) -> None:
         self.say_text = text
         self.say_until = time.time() + duration
+        self._say_action = action
 
     def _set_mood(self, mood: str) -> None:
         if mood != self.mood:
@@ -1510,6 +1716,9 @@ class PetApp:
             if key in ("fish", "koi"):
                 self.fish_caught += 1
                 self.stats["fish_caught"] = self.fish_caught
+            catch_stat_key = f"catches_{key}"
+            if catch_stat_key in self.stats or key in ("fish", "koi", "slipper", "can"):
+                self.stats[catch_stat_key] = int(self.stats.get(catch_stat_key, 0)) + 1
             self.stats["affection"] = self.affection
             write_stats(self.stats)
             if key == "koi":
@@ -1524,6 +1733,7 @@ class PetApp:
                 self.sound.play("pat_normal")
             suffix = "（手速+1）" if bonus > 0 else ""
             self.say(f"{quip}{suffix}", duration=2.8)
+            self._check_achievements(save=True)
         elif self.fishing_phase == "celebrate":
             self.fishing_catch = None
             if self._auto_fish_remaining > 0:
@@ -1720,11 +1930,14 @@ class PetApp:
         self._drag["last_t"] = None
         if not was_dragged:
             self.phys_state = "ground"
+            rx = getattr(_e, "x", self.phys_w // 2) / max(1, self.phys_w)
+            ry = getattr(_e, "y", self.phys_h // 3) / max(1, self.phys_h)
+            if self.say_text and getattr(self, "_say_action", None) and ry < 0.40:
+                self._execute_say_action()
+                return
             if self.box_active:
                 self._pop_from_box()
             else:
-                rx = getattr(_e, "x", self.phys_w // 2) / max(1, self.phys_w)
-                ry = getattr(_e, "y", self.phys_h // 3) / max(1, self.phys_h)
                 if ry < 0.56:
                     zone = "head"
                 elif (self.facing > 0 and rx < 0.34) or (self.facing < 0 and rx > 0.66):
@@ -1860,6 +2073,7 @@ class PetApp:
         menu.add_cascade(label="自主玩耍", menu=auto_menu)
         menu.add_command(label=f"勿扰模式: {'开' if dnd_on else '关'}", command=self._toggle_dnd)
         menu.add_command(label=f"音效: {'开' if sound_on else '关'}", command=self._toggle_sound)
+        menu.add_command(label="隐藏小黑 (Ctrl+Alt+H)", command=self._toggle_hide)
         menu.add_command(label="叫醒它", command=self._wake_up)
         menu.add_command(label="重置位置", command=self._reset_position)
         menu.add_separator()
@@ -2045,6 +2259,8 @@ class PetApp:
             self._spawn_sparkles(WIN_W // 2, WIN_H // 2 - 25, count=8)
             self.say(f"好感度提升！现在是「{affection_level_name(self.affection)}」")
             self.sound.play("pat_happy")
+        if save:
+            self._check_achievements(save=True)
 
     # ---- 玩具系统 ----
     def _toggle_laser(self) -> None:
@@ -2301,6 +2517,7 @@ class PetApp:
                 if self.yarn_rally > int(self.stats.get("yarn_rally_max", 0)):
                     self.stats["yarn_rally_max"] = self.yarn_rally
                     write_stats(self.stats)
+                    self._check_achievements(save=True)
                 self._spawn_sparkles(WIN_W // 2, WIN_H // 2 - 18, count=6)
                 if self.yarn_rally % 3 == 0:
                     self._add_affection(1, save=True)
@@ -2550,6 +2767,7 @@ class PetApp:
             self.laser_streak += 1
             self.stats["laser_catches"] = int(self.stats.get("laser_catches", 0)) + 1
             write_stats(self.stats)
+            self._check_achievements(save=True)
             self.laser_dot.set_pinned(True)
             self.pounce_state = "pouncing"
             self.pounce_until = now + 0.35
@@ -2778,6 +2996,7 @@ class PetApp:
             self._trigger_squish()
             self._spawn_sparkles(WIN_W // 2, WIN_H // 2 - 20, count=8)
             self.say(f"专注完成！第{self.pomodoro_cycles}个，休息{break_dur // 60}分钟~")
+            self._check_achievements(save=True)
             self.sound.play("pat_happy")
             for _ in range(3):
                 self._spawn_heart(WIN_W // 2 + random.randint(-30, 30), WIN_H // 2)
@@ -2820,6 +3039,7 @@ class PetApp:
             self._add_affection(1, save=False)
 
         write_stats(self.stats)
+        ach_unlocked = self._check_achievements(save=True)
 
         if self.mood == "annoyed":
             sound_key = "pat_annoyed"
@@ -2860,7 +3080,8 @@ class PetApp:
         if zone == "head" and self.mood == "happy":
             self.say(random.choice(QUIPS["pat_head"]))
             return
-        self.say(self._pick_quip("pat"))
+        if not ach_unlocked:
+            self.say(self._pick_quip("pat"))
 
     # ---- 退出清理 ----
     def _quit_app(self) -> None:
@@ -2870,6 +3091,13 @@ class PetApp:
                 panel.close()
             except Exception:
                 pass
+        hk = getattr(self, "hotkey_manager", None)
+        if hk is not None:
+            try:
+                hk.dispose()
+            except Exception:
+                pass
+            self.hotkey_manager = None
         tray = getattr(self, "tray_icon", None)
         if tray is not None:
             try:
